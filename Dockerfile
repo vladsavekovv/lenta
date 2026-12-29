@@ -67,9 +67,11 @@ LABEL org.opencontainers.image.title="LENTA Media Server" \
       org.opencontainers.image.licenses="Unlicense"
 
 # util-linux carries setpriv, which the entrypoint uses to drop from root to the service account when
-# the container is started as root (Unraid and Synology do). Nothing else is added.
+# the container is started as root (Unraid and Synology do). libarchive opens the .rar and .7z archives
+# subtitles come in (1.31.0); its name changed with the t64 transition, so whichever this release has.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends util-linux \
+      "$(apt-cache show libarchive13t64 >/dev/null 2>&1 && echo libarchive13t64 || echo libarchive13)" \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd -g 1000 lenta \
  && useradd -u 1000 -g 1000 -M -d /data -s /usr/sbin/nologin lenta

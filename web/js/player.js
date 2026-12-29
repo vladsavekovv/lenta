@@ -3,13 +3,15 @@ import { api } from './api.js';
 import { pauseMusic } from './music.js';
 import { dockMount, dockRefresh, dockRegister, dockUnmount, dockUpdate } from './dock.js';
 import { state } from './app.js';
-import { langName, subtitleSearch } from './subtitles.js';
+import { langName, subtitleSearch, subtitleUpload } from './subtitles.js';
 import { tvMode, tvNote } from './tv.js';
+import { deviceName } from './remote.js';
+import { logClose, logExpect, logFailed, logMoving, logNote, logOpen, logPause, logResume, logSent, logWaiting } from './playlog.js';
 import { photoStep } from './views.js';
+import { sameLang, startAudio } from './tracks.js';
 import { avplayElement, avplayOffered, tvProfile } from './avplay.js';
-import { $, channels, fmtTime, html, icon, img, isTouch, mount, popMenu, restoreOverlays, toast } from './ui.js';
+import { $, $$, channels, fmtTime, html, icon, img, isTouch, mount, popMenu, restoreOverlays, toast } from './ui.js';
 
-const sameLang = (a, b) => !!a && !!b && (a === b || a.split('-')[0] === b.split('-')[0]);
 
 let P = null;
 const QUALITIES = [['original', 'Original'], ['1080p', '1080p · 10 Mbps'], ['720p', '720p · 4 Mbps'], ['480p', '480p · 1.5 Mbps']];
@@ -169,7 +171,16 @@ export async function openLiveChannel(channelId, opts = {}) {
   return openPlayer(channelId, { ...opts, live: true });
 }
 
+/** Go to something to play. With something playing full screen it takes that one's place in the browser's history, as the
+ *  next episode does: closing it goes back to the page they were chosen from. Until 1.37.0 it went back to the one before,
+ *  which started again — flip through five channels, and Back led through all five; "stop" from Jarvis put on another. */
+export function playAt(hash) {
+  if (hash === location.hash) return;
+  if (P && !P.mini && location.hash.startsWith('#/play/')) { P.handOver = true; location.replace(hash); } else location.hash = hash;
+}
+
 export async function openPlayer(itemId, opts = {}) {
+  if (P?.handOver) opts = { ...opts, returnTo: P.returnTo };
   if (P) teardown('stopped', { quiet: true });      // another film replaces this one: still playing
   pauseMusic();
   window.dispatchEvent(new CustomEvent('lenta:playback'));
@@ -182,16 +193,17 @@ export async function openPlayer(itemId, opts = {}) {
     upNextDismissed: false, forceHls: false, returnTo, raf: 0, seeking: false, loadSeq: 0,
     live: opts.live ? { channelId: itemId, feedId: null, token: '', channel: null } : null,
   };
+  logOpen(P.playId, (P.live ? 'live/' : '') + itemId);
   const touch = isTouch();
-  mount(root, html`<div class="player ${touch ? 'touch' : ''}" id="player">
+  mount(root, html`<div class="player ${touch ? 'touch' : ''}${opts.live ? ' live' : ''}" id="player">
     <video id="pv" playsinline preload="auto" poster="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></video>
     <div class="subtitle-layer" id="psub"></div>
     <div class="seek-flash left" id="pflash-l"></div><div class="seek-flash right" id="pflash-r"></div><div class="zoom-flash" id="pzoom"></div>
     <div class="chrome">
       ${touch ? html`<div class="transport" id="ptransport">
-        ${opts.live ? '' : html`<button class="pbtn" data-a="back10" aria-label="Back 10 seconds">${icon('replay10')}</button>`}
+        <button class="pbtn" data-a="back10" aria-label="Back 10 seconds" ${opts.live ? 'hidden' : ''}>${icon('replay10')}</button>
         <button class="pbtn huge" data-a="toggle" id="pplay2" aria-label="Play">${icon('play')}</button>
-        ${opts.live ? '' : html`<button class="pbtn" data-a="fwd10" aria-label="Forward 10 seconds">${icon('fwd10')}</button>`}</div>` : ''}
+        <button class="pbtn" data-a="fwd10" aria-label="Forward 10 seconds" ${opts.live ? 'hidden' : ''}>${icon('fwd10')}</button></div>` : ''}
       <div class="top">
         <button class="pbtn" data-a="minimize" aria-label="Minimize player" title="Minimize: keep watching while you browse">${icon('chevron')}</button>
         <span class="grow"></span>
@@ -225,7 +237,7 @@ export async function openPlayer(itemId, opts = {}) {
   else if (appFs()) setAppFull(true);
   else if (touch && root.querySelector('.player').requestFullscreen) act('fullscreen');
 
-  if (P.live) return loadLive();
+  if (P.live) return loadLive(Number(opts.at) || null);
 
   const mine = P;
   let detail;
@@ -234,27 +246,31 @@ export async function openPlayer(itemId, opts = {}) {
   } catch (err) { return P === mine && showMessage("This title can't be played", err.message); }
   if (P !== mine) return;            // closed, or replaced by another film, while we asked — even the same one
   P.detail = detail;
-  const file = (detail.files || []).find(f => f.id === P.fileId) || detail.files?.[0];
+  const has = (id) => id && (detail.files || []).find(f => f.id === id);
+  const file = has(P.fileId) || has(detail.chosen?.file_id) || detail.files?.[0];      // the version picked for it (1.39.0)
   if (!file) return showMessage('No playable file', 'This title has no video file in the library.');
   P.fileId = file.id;
   loadTrick(file.id);
   if (detail.kind === 'episode') loadSegments(file.id);
-  const choice = chooseTracks(file);
+  const choice = chooseTracks(file, detail.chosen?.audio);
   if (choice.audio && choice.audio.index !== file.audio[0]?.index) P.audioIndex = choice.audio.index;
   let start = 0;
   if (opts.start != null) start = Number(opts.start) || 0;
   else if (!opts.restart && detail.progress && !detail.progress.completed) start = detail.progress.position || 0;
+  if (opts.paused) { P.restoredPaused = true; P.pauseWho = 'restore'; }   // put back by LENTA, not chosen
   await load(start, { keepPaused: !!opts.paused });
+  if (!opts.paused) checkStartedMoving(P);
   if (choice.subtitle) selectSubtitle(choice.subtitle.key);
   else if (choice.download) autoDownload(file, choice.download);
 }
 
-// Tracks from the user's Settings: preferred audio language, subtitle mode and subtitle language.
-function chooseTracks(file) {
+// Tracks: the soundtrack picked by hand for this title, and otherwise the user's Settings: preferred audio language,
+// subtitle mode and subtitle language.
+function chooseTracks(file, picked) {
   const prefs = state.prefs || {};
-  const audio = file.audio || [], subs = file.subtitles || [];
+  const subs = file.subtitles || [];
   const auto = prefs.auto_tracks !== '0';
-  const chosenAudio = (auto && prefs.audio_lang && audio.find(a => sameLang(a.lang, prefs.audio_lang))) || audio[0] || null;
+  const chosenAudio = startAudio(file, picked, prefs);
   const mode = auto ? prefs.subtitle_mode || 'forced' : 'forced';
   const subLang = prefs.subtitle_lang || chosenAudio?.lang || '';
   const forced = subs.find(s => s.forced && sameLang(s.lang, chosenAudio?.lang || subLang)) || null;
@@ -266,6 +282,28 @@ function chooseTracks(file) {
   if (best) return { audio: chosenAudio, subtitle: best };
   const canFetch = auto && prefs.subtitle_autodownload === '1' && state.features?.subtitles_online && subLang;
   return { audio: chosenAudio, subtitle: forced, download: canFetch ? subLang : null };
+}
+
+// A soundtrack picked by hand, wherever that was done: it is kept for this film (for an episode, its show), so the next
+// start has it too (1.39.0). `a` is null for "as in Settings".
+function useAudio(a) {
+  const file = currentFile();
+  const to = a || startAudio(file, null, state.prefs || {});
+  P.audioIndex = !to || to.index === file?.audio[0]?.index ? null : to.index;
+}
+function keepAudio(a) {
+  api.put(`/api/items/${P.itemId}/tracks`, { audio_index: a.index, file_id: P.fileId }).catch(() => { /* it still plays */ });
+}
+/** The title's page changed what is played while the film runs in the bar at the bottom: follow it from where it stands. */
+export function tracksChanged(itemId, { audio, fileId }) {
+  if (!P || P.live || P.itemId !== itemId || !P.info) return;
+  const at = position();
+  if (fileId !== undefined) {
+    if (fileId !== P.fileId) openPlayer(itemId, { mini: P.mini, file: fileId, start: at, returnTo: P.returnTo, paused: P.video.paused });
+    return;
+  }
+  useAudio(audio);
+  if ((P.audioIndex ?? currentFile()?.audio[0]?.index) !== P.info.audio_index) load(at, { keepPaused: P.video.paused });
 }
 
 async function autoDownload(file, language) {
@@ -280,6 +318,58 @@ async function autoDownload(file, language) {
     selectSubtitle(r.subtitle.key);
     toast(`${langName(language)} subtitles downloaded${r.hash_match ? ' (exact match for this file)' : ''}`);
   } catch { /* playback goes on without them */ }
+}
+
+// 1.26.6 — a remote `subtitles` command with search "online", when the film has no track in that language:
+// the same search and download as Subtitles › Search online… › Download, best result first (an exact match
+// for this file, then not machine-translated, then the most downloads — the server's own order), and the
+// outcome told back to whoever asked. Jarvis, 14 Nov: "set Bulgarian subtitles" on an episode with English only.
+const ONLINE_REASON = { none: 'not_found', disabled: 'online_off', limit: 'limit', rejected: 'rejected' };
+// This page's list of a file's subtitles, brought up to date with the server's (another tab, another
+// browser, a download by hand may have added to it since the page loaded the title).
+async function rereadSubtitles(file) {
+  const itemId = P.itemId;
+  const fresh = await api.get(`/api/items/${itemId}`).catch(() => null);
+  if (!P || P.itemId !== itemId) return;
+  const now = (fresh?.files || []).find(f => f.id === file.id);
+  if (now) file.subtitles = now.subtitles;
+}
+
+async function fetchSubtitles(file, language, no, yes, next = false) {
+  const itemId = P.itemId;
+  let r;
+  try {
+    r = await api.post('/api/subtitles/auto', { item_id: itemId, file_id: file.id, language, ...(next ? { next: true } : {}) });
+  } catch {
+    return { ...no(), reason: 'unreachable' };
+  }
+  if (!P || P.itemId !== itemId) return { ...no(), reason: 'film_changed' };   // another film started meanwhile
+  if (r.status === 'existing') {
+    // 1.26.7: the server has a track in this language that this page's list has not caught up with — one
+    // added after the page loaded the title (another browser, another tab). Read the list again and use it.
+    await rereadSubtitles(file);
+    if (!P || P.itemId !== itemId) return { ...no(), reason: 'film_changed' };
+    const subs = (file.subtitles || []).filter(x => sameLang(x.lang || x.language, language));
+    const pick = subs.find(x => !x.forced && !x.image) || subs.find(x => !x.forced) || subs[0];
+    if (!pick) return { ...no(), reason: 'not_listed' };
+    await selectSubtitle(pick.key);
+    return { ...yes(), source: 'track' };
+  }
+  if (r.status === 'downloaded' && r.subtitle) {
+    file.subtitles.push(r.subtitle);
+    await selectSubtitle(r.subtitle.key);
+    toast(`${langName(language)} subtitles downloaded${r.hash_match ? ' (exact match for this file)' : ''}`);
+    return { ...yes(), source: 'online', release: r.release || null,
+             downloads: typeof r.downloads === 'number' ? r.downloads : null, exact: !!r.hash_match,
+             ...(typeof r.tried === 'number' ? { tried: r.tried, of: r.of } : {}) };
+  }
+  if (r.status === 'none_left') {
+    toast(`${langName(language)}: every subtitle found online has been tried`);
+    return { ...no(), reason: 'none_left', of: typeof r.of === 'number' ? r.of : null };
+  }
+  if (r.status === 'error' && r.message) toast(`Subtitles: ${r.message}`, 'error');
+  const reason = r.status === 'error' ? (ONLINE_REASON[r.reason] || 'unreachable') : ONLINE_REASON[r.status];
+  return { ...no(), reason: reason || 'unreachable' };       // an online search never fails without saying why
 }
 
 // ---- surviving a refresh, and a closed tab -----------------------------------------------------------
@@ -378,6 +468,97 @@ export async function restoreMiniPlayer() {
   return playerMini();
 }
 
+// ---- "play" means playing (1.26.14) ---------------------------------------------------------------------
+// Every pause LENTA makes says who asked for it. A pause that arrives without a name was not asked for by
+// anyone — the television or the browser did it — and is answered by playing again (see guardPause).
+function pauseBy(who) {
+  if (!P || !P.video) return;
+  P.pauseWho = who;
+  P.video.pause();
+}
+const AUTO_RESUMES = 3;                 // a set that keeps pausing by itself is not fought forever …
+const AUTO_WINDOW = 60000;              // … at most this many restarts a minute, then it is reported
+function guardPause() {
+  if (!P || !P.video || P.live) return;
+  const v = P.video;
+  if (!v.paused || v.ended || P.pauseWho) return;
+  if (document.hidden) { P.pauseWho = 'hidden'; return; }     // in the background: not ours to restart
+  const now = Date.now();
+  P.autoResumes = (P.autoResumes || []).filter(t => now - t < AUTO_WINDOW);
+  if (P.autoResumes.length >= AUTO_RESUMES) { P.pauseWho = 'device'; tvNote('play', 'paused by the device, again — left for the remote'); return; }
+  P.autoResumes.push(now);
+  tvNote('play', 'paused by nobody — playing again');
+  playNow();
+}
+// After a film is started, look once that it really got going: a start the engine ignored, or a picture
+// that never moved, is a pause nobody asked for (the 2017 set after a cold start, 18 Nov).
+function checkStartedMoving(mine) {
+  setTimeout(() => {
+    if (P !== mine || P.live || P.pauseWho || P.restoredPaused) return;
+    const v = P.video;
+    const before = v.currentTime;
+    setTimeout(() => {
+      if (P !== mine || P.pauseWho || P.restoredPaused) return;
+      if (v.paused || v.currentTime <= before + 0.2) { tvNote('play', 'started but not moving — starting it again'); playNow(); }
+    }, 2000);
+  }, 6000);
+}
+// Vlad, 18 Nov: "it can never be paused unless I said pause", after the living-room TV (the 2017 set) stood
+// paused through two starts and two play commands that all answered "ok". So asking for play is no longer
+// enough: playNow() asks, then watches the position move. If it does not move, the stream is built again
+// where it stood (what a stalled element needs) and watched again. Only a moving picture counts as playing,
+// and the answer says which happened. Every request to play — a remote `play`, a remote `open` of the film
+// already here, a link to it — goes through this, so none of them can quietly leave the film standing.
+function moving(v, ms) {
+  return new Promise(resolve => {
+    const from = v.currentTime, until = Date.now() + ms;
+    (function look() {
+      if (!P || P.video !== v) return resolve(false);
+      if (!v.paused && v.currentTime > from + 0.2) return resolve(true);
+      if (Date.now() > until) return resolve(false);
+      setTimeout(look, 150);
+    })();
+  });
+}
+
+function playByHand() {
+  if (!P) return;
+  P.pauseWho = null;
+  P.restoredPaused = false;
+  if (goOnFromPause()) return;
+  const r = P.video.play();
+  if (r && r.catch) r.catch(() => {});
+}
+const askPlay = (v) => { try { const r = v.play(); if (r && r.catch) r.catch(() => {}); } catch { /* refused: watched below */ } };
+
+export async function playNow() {
+  if (!P || !P.video) return false;
+  P.restoredPaused = false;
+  P.pauseWho = null;
+  const v = P.video;
+  if (!goOnFromPause()) askPlay(v);
+  if (await moving(v, P.live?.going ? 15000 : 3000)) return true;
+  if (!P || P.live) return !!P && !P.video.paused;
+  // Asked and not moving: a stalled element, a stream that never started, a decoder that froze. Build the
+  // stream again at the same place — load() plays when it is not told to keep paused — and look again.
+  // 1.38.5: when it was handed over untouched, the same stream again would only stand still again.
+  if (P.mode === 'remux' && !P.shownOnce) P.convert = true;
+  await load(position(), { keepPaused: false });
+  if (!P) return false;
+  askPlay(P.video);
+  return moving(P.video, 10000);
+}
+
+/** The router found the film asked for already open: bring it up, and play it unless the request was
+ *  only the player's own "open out to full screen" (that keeps whatever the person chose). */
+export function playRouteSameItem() {
+  if (!P) return;
+  const fromExpand = !!P.expandNav;
+  P.expandNav = false;
+  expandPlayer({ navigate: false });
+  if (!fromExpand && (P.video.paused || P.restoredPaused)) playNow();
+}
+
 // ---- mini player (like Plex): the video goes on in the bar at the bottom while you browse ----------------------------
 export const playerMini = () => !!P?.mini;
 export const playerIsLive = () => !!P?.live;
@@ -390,7 +571,13 @@ export const playerItem = () => P?.itemId ?? null;
 export function remoteStatus() {
   if (!P || !P.video) return { item_id: null, channel_id: null, state: 'idle', position_s: 0, duration_s: 0 };
   const v = P.video;
-  const state = v.paused ? 'paused' : (v.readyState < 3 || P.loading ? 'buffering' : 'playing');
+  // 1.26.14: "playing" only while the position moves. An element that is not paused but stands still
+  // (frozen, starved, stuck) is reported as buffering — never as playing — so what Jarvis reads is what
+  // the screen shows. 12:39:43 on 18 Nov said "playing" over a picture standing still.
+  const now = Date.now();
+  if (P.seenT !== v.currentTime) { P.seenT = v.currentTime; P.movedAt = now; }
+  const still = !v.paused && now - (P.movedAt || 0) > 2500;
+  const state = v.paused ? 'paused' : (still || v.readyState < 3 || P.loading ? 'buffering' : 'playing');
   const common = { volume: Math.round(v.volume * 100) / 100, muted: !!v.muted, small: !!P.mini };
   if (P.live) return { item_id: null, channel_id: P.live.channelId, state, position_s: 0, duration_s: 0, ...common };
   const file = currentFile();
@@ -408,7 +595,41 @@ export function remoteStatus() {
     can_skip_intro: !!it && t >= it.start - 0.5 && t < it.end - 1.5,
     has_next: !!P.info?.next_id,
     quality: P.quality || null,
+    // 1.26.14: while paused, who did it — so a film standing paused can always be explained
+    paused_by: v.paused ? (P.pauseWho || (v.ended ? 'stop' : 'device')) : null,
   };
+}
+
+/** Put a channel on and stay with it until it plays, or until it is known that it will not, and why (1.37.0). `open` without
+ *  `confirm` still answers as soon as it is asked, and to Jarvis a channel that was refused looked like one that was on. */
+async function openChannelNow(id) {
+  const no = (reason) => ({ ok: false, position_s: null, reason });
+  const here = () => !!P?.live && P.live.channelId === id;
+  if (!here()) playAt(`#/play/live/${id}`);
+  else {                                                         // it is this one already: small, paused, or it did not start last time
+    if (P.mini) expandPlayer({ navigate: false });
+    if (P.live.failed) act('retry');
+    else if (P.video.paused) { P.pauseWho = null; askPlay(P.video); }
+  }
+  const began = Date.now();                                      // by the clock: a page in the background counts slowly
+  let came = here(), last = -1, moved = 0, stood = 0;
+  while (Date.now() - began < 75000) {
+    await new Promise((r) => setTimeout(r, 250));
+    if (!here()) {
+      if (came || location.hash !== `#/play/live/${id}`) return no('moved_on');
+      if (Date.now() - began > 20000) break;
+      continue;
+    }
+    came = true;
+    if (P.live.failed) return no(P.live.failed);
+    const v = P.video;
+    if (!v.paused && v.currentTime > last && v.readyState > 2) moved += last < 0 ? 0 : 1;
+    last = v.currentTime;
+    if (moved > 3) return { ok: true, position_s: null };
+    stood = v.paused && v.readyState > 2 ? stood + 1 : 0;        // it is there, and the browser will not start it by itself
+    if (stood > 20) return no(P.pauseWho ? 'moved_on' : 'stalled');
+  }
+  return no('not_started');
 }
 
 // Carry out one command from another device. Every action goes through what the player's own buttons
@@ -418,24 +639,50 @@ export async function remoteCommand(c) {
   const at = () => (P && !P.live ? Math.round(position() * 10) / 10 : null);
   const no = () => ({ ok: false, position_s: at() });
   const yes = () => ({ ok: true, position_s: at() });
+  // 1.26.12: nothing is playing here (or it is live TV, which has one track of each) — said, not left blank.
+  const notPlaying = () => ({ ...no(), reason: 'not_playing' });
   try {
     switch (c.action) {
       case 'open': {
-        if (c.target === 'channel') { location.hash = `#/play/live/${c.channel_id}`; return { ok: true, position_s: null }; }
+        if (c.target === 'channel' && c.confirm) return openChannelNow(Number(c.channel_id));
+        if (c.target === 'channel') { playAt(`#/play/live/${c.channel_id}`); return { ok: true, position_s: null }; }
         if (c.target === 'photos') { location.hash = `#/item/${c.item_id}?photo=first`; return { ok: true, position_s: null }; }
+        if (c.target === 'page') {
+          // 1.26.5 — a LENTA page (the server checked and rewrote it). A film playing full screen goes to
+          // the mini player and carries on: being shown a list is not being asked to stop watching.
+          if (typeof c.page !== 'string' || !c.page.startsWith('#/')) return { ok: false, position_s: null };
+          if (P && !P.mini) minimizePlayer({ navigate: false });
+          location.hash = c.page;
+          return { ok: true, position_s: null };
+        }
+        // 1.26.14: the film is already here (put back paused after a restart, or paused) — play it,
+        // and say whether it really plays. Before, this went through the address alone: the router
+        // only opened it out to full screen and left it standing paused.
+        if (P && !P.live && P.itemId === Number(c.item_id) && c.position_s == null) {
+          if (P.mini) expandPlayer({ navigate: false });
+          if (location.hash.split('?')[0] !== `#/play/${c.item_id}`) {
+            P.expandNav = true;
+            location.hash = `#/play/${c.item_id}`;
+          }
+          return (await playNow()) ? yes() : { ...no(), reason: 'stalled' };
+        }
         const t = c.position_s != null ? `?t=${Math.floor(c.position_s)}` : '';
-        location.hash = `#/play/${c.item_id}${t}`;
+        const target = `#/play/${c.item_id}${t}`;
+        // An address already showing this is no change, so no hashchange — and nothing at all would
+        // happen (the second start at 12:38:03). Say it happened.
+        if (location.hash === target) window.dispatchEvent(new Event('hashchange'));
+        else playAt(target);
         return { ok: true, position_s: c.position_s ?? null };
       }
       case 'pause':
         if (!P) return { ok: false, position_s: null };
-        P.video.pause();
+        pauseBy('remote');
         return yes();
       case 'play':
         if (!P) return { ok: false, position_s: null };
         if (P.mini) expandPlayer({ navigate: false });
-        await P.video.play();
-        return yes();
+        // 1.26.14: "ok" only when the picture moves. It used to answer as soon as play() was asked.
+        return (await playNow()) ? yes() : { ...no(), reason: 'stalled' };
       case 'seek':
         if (!P || P.live) return { ok: false, position_s: null };
         seekTo(c.position_s);
@@ -443,25 +690,56 @@ export async function remoteCommand(c) {
       case 'stop': {
         if (!P) return { ok: true, position_s: null };
         const pos = at();
-        if (!P.video.paused) P.video.pause();    // saves the position, as a pause does
+        if (!P.video.paused) pauseBy('stop');    // saves the position, as a pause does
         closePlayer();
         return { ok: true, position_s: pos };
       }
       case 'subtitles': {
-        if (!P || P.live) return no();
+        if (!P || P.live) return notPlaying();
         if (c.language === 'off') { await selectSubtitle(null); return yes(); }
-        const subs = (currentFile()?.subtitles || []).filter(x => sameLang(x.lang || x.language, c.language));
+        const file = currentFile();
+        // 1.26.8 — "try other subtitles": the next result online not yet tried for this file, or back to
+        // an earlier download ("previous", or "choose": the n-th downloaded in this language).
+        if (c.search === 'next') {
+          if (!file) return { ...no(), reason: 'no_file' };
+          return fetchSubtitles(file, c.language, no, yes, true);
+        }
+        if (c.search === 'previous' || c.choose) {
+          if (!file) return { ...no(), reason: 'no_file' };
+          await rereadSubtitles(file);
+          const dls = (file.subtitles || []).filter(x => x.downloaded && sameLang(x.lang || x.language, c.language))
+            .sort((a, b) => (a.dl_id || 0) - (b.dl_id || 0));
+          let at;
+          if (c.choose) {
+            at = c.choose - 1;
+            if (!dls[at]) return { ...no(), reason: 'no_such' };
+          } else {
+            const cur = dls.findIndex(x => x.key === P.subtitleKey);
+            at = cur === -1 ? dls.length - 1 : cur - 1;
+            if (!dls.length) return { ...no(), reason: 'not_found' };
+            if (at < 0) return { ...no(), reason: 'none_before' };
+          }
+          await selectSubtitle(dls[at].key);
+          return { ...yes(), source: 'track', position: at + 1, of: dls.length };
+        }
+        const subs = (file?.subtitles || []).filter(x => sameLang(x.lang || x.language, c.language));
         const pick = subs.find(x => !x.forced && !x.image) || subs.find(x => !x.forced) || subs[0];
-        if (!pick) return no();
-        await selectSubtitle(pick.key);
-        return yes();
+        if (pick) {
+          await selectSubtitle(pick.key);
+          return { ...yes(), ...(c.search ? { source: 'track' } : {}) };
+        }
+        if (c.search !== 'online') return { ...no(), reason: 'not_listed' };
+        if (!file) return { ...no(), reason: 'no_file' };
+        return fetchSubtitles(file, c.language, no, yes);
       }
       case 'audio': {
-        if (!P || P.live) return no();
+        if (!P || P.live) return notPlaying();
         const file = currentFile();
         const a = (file?.audio || []).find(x => sameLang(x.lang || x.language, c.language));
-        if (!a) return no();
-        P.audioIndex = a.index === file.audio[0]?.index ? null : a.index;     // as the audio menu does
+        if (!a) return { ...no(), reason: 'not_listed' };
+        logNote('audio', a.language || a.lang || '');
+        useAudio(a);                         // as the audio menu does
+        keepAudio(a);
         await load(position(), { keepPaused: P.video.paused });
         return yes();
       }
@@ -477,7 +755,7 @@ export async function remoteCommand(c) {
         const t = P ? position() : 0;
         if (!it || t < it.start - 0.5 || t >= it.end - 1.5) return no();
         it.skipped = true;
-        seekTo(it.end);
+        skippedIntro(t, it);
         return { ok: true, position_s: it.end };
       }
       case 'volume':
@@ -500,12 +778,17 @@ export async function remoteCommand(c) {
         if (P.mini) expandPlayer();
         return yes();
       case 'quality':
-        if (!P || P.live || !QUALITIES.some(([v]) => v === c.quality)) return no();
-        P.quality = c.quality; store.set('quality', c.quality);
+        if (!P || P.live) return notPlaying();
+        if (!QUALITIES.some(([v]) => v === c.quality)) return { ...no(), reason: 'not_listed' };
+        P.quality = c.quality; logNote('quality', c.quality); store.set('quality', c.quality);
         await load(position(), { keepPaused: P.video.paused });
         return yes();
     }
-  } catch { /* a play() the browser refused, a player gone mid-way */ }
+  } catch {
+    // A play() the browser refused, a player gone mid-way. Until 1.26.12 this was a bare "failed", and on
+    // the 2017 set it hid what was really going on: the switch had happened and something after it threw.
+    return { ...no(), reason: 'error' };
+  }
   return no();
 }
 
@@ -548,7 +831,10 @@ export function expandPlayer({ navigate = true } = {}) {
   dockRefresh();
   window.dispatchEvent(new CustomEvent('lenta:playback'));     // full screen again: everything else is quiet
   P.returnTo = 'back';
-  if (navigate && location.hash !== `#/play/${P.itemId}`) location.hash = `#/play/${P.itemId}`;   // the router sees it is open
+  if (navigate && location.hash !== `#/play/${P.itemId}`) {
+    P.expandNav = true;      // the router: this is the player opening out, not someone asking to play
+    location.hash = `#/play/${P.itemId}`;   // the router sees it is open
+  }
   if (appFs()) setAppFull(true);
   else if (isTouch() && !document.fullscreenElement && P.root.querySelector('.player').requestFullscreen) act('fullscreen');
   poke();
@@ -565,7 +851,13 @@ const VIDEO = {
     if (full) openDetails(); else location.hash = `#/item/${P.itemId}`;
   },
   state() {
-    const v = P.video, pos = position();
+    const v = P.video;
+    if (P.live?.canBack && P.info) {                                 // a bar like a film's, for the programme that is on (1.40.0)
+      const at = liveAt(), now = Date.now() / 1000, on = airing(at);
+      return { pos: at - on.start, dur: on.stop - on.start, buf: now - on.start, paused: v.paused, volume: v.volume, muted: v.muted, live: false,
+               tv: { start: on.start, now, live: isNow() } };
+    }
+    const pos = position();
     let buf = pos;
     try {
       const b = v.buffered;
@@ -574,23 +866,26 @@ const VIDEO = {
     return { pos, dur: duration(), buf, paused: v.paused, volume: v.volume, muted: v.muted, live: !!P.live };
   },
   // Live has nowhere to skip to and nothing queued behind it, so those controls are left out.
-  caps: () => (P.live
-    ? ({ live: true, settings: false, list: false, prev: false, next: false })
+  caps: () => (P.live?.canBack && P.info
+    ? ({ back: 10, fwd: 30, prev: true, prevLabel: 'From the beginning', next: !isNow(), nextLabel: 'Next programme', settings: false, list: false })
+    : P.live ? ({ live: true, settings: false, list: false, prev: false, next: false })
     : ({ back: 10, fwd: 30, prev: true, prevLabel: 'Back to the start', next: !!P.info?.next_id, nextLabel: 'Next episode',
         settings: true, settingsLabel: 'Playback settings', list: P.detail?.kind === 'episode', listLabel: 'Play queue',
         settingsOn: P.panel === 'settings', listOn: P.panel === 'queue' })),
   list(anchor, full) { if (!full) expandPlayer(); if (P.panel !== 'queue') openPanel('queue'); else closePanel(); },
-  toggle: () => (P.video.paused ? P.video.play().catch(() => {}) : P.video.pause()),
-  seek: (t) => seekTo(t),
-  skip: (s) => seekTo(position() + s),
-  prev: () => seekTo(0),
-  next: () => playNext(),
+  toggle: () => (P.video.paused ? playByHand() : pauseBy('you')),
+  seek: (t) => (P.live ? P.live.canBack && seekLive(airing(liveAt()).start + t) : seekTo(t)),
+  skip: (s) => skipBy(s),
+  prev: () => (P.live ? fromStart() : seekTo(0)),
+  next: () => (P.live ? nextProgramme() : playNext()),
+  goLive: () => goLive(),
   stop: (full) => (full ? closePlayer() : closePlayer({ navigate: false })),
   artClick: () => expandPlayer(),
   more(anchor, full) {
     const big = () => { if (!full) expandPlayer(); };
     popMenu(anchor, [{ heading: P.info?.title || '' },
       full ? { label: 'Minimize player', action: () => minimizePlayer() } : { label: 'Full screen player', action: () => expandPlayer() },
+      ...(P.live?.canBack ? [{ label: 'From the beginning', action: () => fromStart() }, ...(isNow() ? [] : [{ label: 'Back to live', action: () => goLive() }])] : []),
       ...(P.live ? [{ label: 'All channels', action: () => { location.hash = '#/livetv'; } }]
                  : [{ label: "Go to the title's page", action: () => openDetails() },
                     { label: 'Playback settings…', action: () => { big(); openPanel('settings'); } }]),
@@ -609,7 +904,7 @@ const VIDEO = {
 dockRegister(VIDEO, { priority: 2 });
 
 // Android app: the picture-in-picture window was closed — the video stops, like in any video app
-window.lentaPipClosed = () => { if (P && !P.video.paused) P.video.pause(); };
+window.lentaPipClosed = () => { if (P && !P.video.paused) pauseBy('app'); };
 
 // music or an audiobook starts: a minimised video makes way (one thing plays at a time)
 window.addEventListener('lenta:music-start', () => { if (P?.mini) closePlayer({ navigate: false }); });
@@ -648,6 +943,11 @@ async function loadSegments(fileId, tries = 0) {
   else if (r.pending && tries < 10) P.segTimer = setTimeout(() => loadSegments(fileId, tries + 1), 60000);  // being analysed now
 }
 
+function skippedIntro(t, it) {
+  logNote('intro', Math.max(0, Math.round(it.end - t)));
+  seekTo(it.end);
+}
+
 function checkIntro() {
   const b = $('#pskip');
   const it = P?.intro;
@@ -659,7 +959,7 @@ function checkIntro() {
   if (inside && mode === 'auto' && !it.skipped && !P.dragging) {
     it.skipped = true;                                   // once per intro: "Watch intro" brings it back
     it.backTo = t;
-    seekTo(it.end);
+    skippedIntro(t, it);
     showIntroButton(b, 'back');
     clearTimeout(it.hideTimer);
     it.hideTimer = setTimeout(() => { if (b.dataset.mode === 'back') b.hidden = true; }, 6000);
@@ -681,7 +981,7 @@ function showIntroButton(b, mode) {
     const it = P?.intro;
     if (!it) return;
     if (b.dataset.mode === 'back') { b.hidden = true; b.dataset.mode = ''; seekTo(Math.max(0, it.backTo ?? it.start)); }
-    else { it.skipped = true; b.hidden = true; seekTo(it.end); }
+    else { it.skipped = true; b.hidden = true; skippedIntro(position(), it); }
   };
 }
 
@@ -738,6 +1038,7 @@ function keepAwake(on) { try { window.LentaApp?.keepScreenOn(on); } catch { /* n
 
 function teardown(reason, { quiet = false } = {}) {
   if (!P) return;
+  logClose();
   forgetMini();
   dockUnmount(P.dock);
   keepAwake(false);
@@ -756,6 +1057,8 @@ function teardown(reason, { quiet = false } = {}) {
   if (P.live?.feedId) fetch(`/api/livetv/live/${P.live.feedId}?token=${encodeURIComponent(P.live.token)}`,
     { method: 'DELETE', credentials: 'same-origin', keepalive: true }).catch(() => {});
   clearInterval(P.live?.keepalive);
+  clearTimeout(P.live?.letGo);
+  clearTimeout(P.skipTimer);
   restoreOverlays();
   P.video.removeAttribute('src');
   P.video.load();
@@ -769,18 +1072,120 @@ function teardown(reason, { quiet = false } = {}) {
   if (!quiet) window.dispatchEvent(new CustomEvent('lenta:playback-ended'));
 }
 
+/** What is on, in the bar under the picture, and what follows (1.36.3). Asked for once for the hours ahead and looked up
+ *  in that from then on, so the words change when the programme does and the server is not asked every time. */
+async function whatsOn(p) {
+  const { live } = p;
+  let now = Date.now() / 1000;
+  if (!live.guide || now > live.guide.until) {
+    live.guide = { until: now + 300, programmes: live.guide?.programmes || [] };          // while it is on its way, and if it fails
+    try {
+      const ask = (from, hours) => api.get(`/api/livetv/epg?channel=${live.channelId}&start=${Math.round(from)}&hours=${hours}`).then((d) => d.channels[0]?.programmes || []);
+      const [got, was] = await Promise.all([ask(now, 6), live.canBack ? ask(now - live.canBack * 3600, live.canBack).catch(() => []) : []]);
+      live.guide = { until: got.length ? now + 3 * 3600 : now + 300, programmes: [...was.filter((x) => !got.some((y) => y.start === x.start)), ...got] };
+    } catch { /* a guide is a nicety: the channel plays without it */ }
+  }
+  if (P !== p || !p.info || !live.channel) return;
+  if (live.canBack) now = liveAt();                        // what is on the screen, which may be this morning's
+  const clock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const on = live.guide.programmes.find((x) => x.start <= now && x.stop > now);
+  const next = live.guide.programmes.find((x) => x.start > now);
+  const said = [live.channel.number ? `Channel ${live.channel.number}` : 'Live TV', on && `${on.title} (${clock(on.start)} – ${clock(on.stop)})`,
+                next && `Next: ${next.title}${on ? '' : ` at ${clock(next.start)}`}`].filter(Boolean).join('  ·  ');
+  if (said === p.info.subtitle) return;
+  p.info.subtitle = said;
+  dockUpdate();
+}
+
+const SCREEN = Math.random().toString(36).slice(2, 12);      // this page, to the server: one page shows one channel
+
+/** The end of a live channel, in words that say whose fault it is: `picture` when it is still coming in and this screen
+ *  cannot show it. Until 1.36.2 the provider was blamed for that too. */
+function liveStopped(picture = false) {
+  P.hls?.stopLoad();
+  if (P.live) P.live.failed = picture ? 'picture_refused' : 'not_started';
+  if (picture) {
+    return showMessage("This screen can't show this channel", 'The channel is coming in, but its picture cannot be shown here, even converted. Settings › Live TV › Playing now has the details.', true);
+  }
+  showMessage('The channel stopped', P.live?.detail?.input === 'internet' ? 'The provider stopped sending this channel, and asking again did not bring it back.'
+    : 'The tuner stopped sending this channel. It may have been taken for a scan, or the signal dropped.', true);
+}
+
+/** A picture the decoder cannot swallow — a signal that broke off in the middle of one — ends the video element
+ *  for good, and hls.js says nothing about it: the channel stood there, paused, while LENTA went on receiving it
+ *  (1.36.0). Give the element a fresh start past the broken part, a step further each time, and play. The third
+ *  time within a minute it is not one bad moment but the picture itself: have the server convert it (1.36.2). */
+function mendLive(why = '', hopeless = false) {
+  const { live, video, hls } = P;
+  const mine = P;
+  if (live.converting) return true;
+  const now = Date.now();
+  live.mends = (live.mends || []).filter((t) => now - t < 60000);
+  live.mends.push(now);
+  console.warn('[LENTA player] live picture:', why || 'refused', live.mends.length);
+  if (live.mends.length > 5) { liveStopped(true); return true; }
+  if (live.feedId && !live.converted && (hopeless || live.mends.length >= 3)) {
+    live.converting = true;
+    showSpinner(true);
+    if (hls) { hls.destroy(); P.hls = null; }
+    api.post(`/api/livetv/live/${live.feedId}/unplayable?token=${encodeURIComponent(live.token)}`, { why: String(why || 'the picture was refused').slice(0, 300) })
+      .catch(() => ({ converted: false }))
+      .then((r) => {
+        live.converting = false;
+        if (P !== mine) return;
+        live.converted = true;
+        if (!r.converted) { liveStopped(true); return; }
+        live.mends = [];
+        reopen();
+      });
+    return true;
+  }
+  if (!hls) {                                                           // the television's own player: ask for the channel again
+    setTimeout(() => { if (P === mine) reopen(); }, 1000);
+    return true;
+  }
+  const at = Math.max(live.back ? 0 : hls.liveSyncPosition || 0, video.currentTime + 2 * live.mends.length);
+  video.addEventListener('loadedmetadata', () => { video.currentTime = at; }, { once: true });     // hls.js itself would go back to where it broke
+  hls.recoverMediaError();
+  if (!P.pauseWho) video.play().catch(() => {});
+  return true;
+}
+
 // ---------------------------------------------------------------- loading streams
-async function loadLive() {
-  const { channelId } = P.live;
+// Counted across all players, never per player: a channel opened twice in a row is two players, and both began at 1. The answer
+// to the first was then taken for the second's, and the first went on as a viewer nobody was, with a place at the provider (1.40.1).
+let lives = 0;
+async function loadLive(at = null) {
+  const { channelId } = P.live, seq = P.live.seq = ++lives, was = P.live.channel;
+  P.live.failed = '';
+  P.live.letGone = false;
+  clearTimeout(P.live.letGo);
+  if (at) {
+    P.live.going = at;
+    if (P.hls) P.hls.stopLoad();                    // the picture stands until the other one is there
+    P.inLoad = true;
+    P.video.pause();
+  }
+  logExpect();
   showSpinner(true);
+  if (!playsHlsItself(P.video)) ensureHls().catch(() => {});         // the library while the channel starts, not after it (1.39.0)
   let r;
   try {
-    r = await api.post(`/api/livetv/channels/${channelId}/watch`);
+    r = await api.post(`/api/livetv/channels/${channelId}/watch`, { screen: SCREEN, ...(at ? { at: Math.round(at) } : {}) });
   } catch (err) {
+    if (P?.live?.seq !== seq || P.live.channelId !== channelId) return;
+    P.inLoad = false;
+    P.live.going = null;
+    if (at && was) {                                // it was on, and what was asked for is not to be had: on with it as it is
+      toast(err.reason === 'seats_full' ? err.message : String(err.message).split('  —  ')[0], 'error');
+      P.pauseWho = null;
+      return loadLive();
+    }
     // The server says why in words — every input busy, a scan running, no lock — so show that.
+    if (P?.live?.channelId === channelId) P.live.failed = err.reason || 'not_started';
     return showMessage('This channel will not start', err.message);
   }
-  if (!P || P.live?.channelId !== channelId) {          // closed, or flipped on, while we waited
+  if (!P || P.live?.channelId !== channelId || P.live.seq !== seq) {          // closed, or flipped on, while we waited
     fetch(`/api/livetv/live/${r.id}?token=${encodeURIComponent(r.token)}`,
       { method: 'DELETE', credentials: 'same-origin', keepalive: true }).catch(() => {});
     return;
@@ -789,14 +1194,23 @@ async function loadLive() {
   P.live.token = r.token;
   P.live.channel = r.channel;
   P.live.detail = r.info;
+  P.live.canBack = r.channel.back || 0;
+  P.live.back = r.from ? { at: r.from } : null;
+  if (r.from && /\?at=/.test(location.hash)) history.replaceState(history.state, '', location.hash.split('?')[0]);      // a page loaded again starts with now
+  P.live.going = null;
+  P.live.pausedAt = null;
+  $$('.player [data-a="back10"], .player [data-a="fwd10"]').forEach((b) => { b.hidden = !P.live.canBack; });
   P.info = { title: r.channel.name, subtitle: r.channel.number ? `Channel ${r.channel.number}` : 'Live TV',
              duration: 0, mode: r.info?.mode || 'live' };
   P.mode = 'live';
+  logSent({ mode: r.info?.mode });
   P.offset = 0;
   dockUpdate();
+  whatsOn(P);
   // Tell the server we are still here; without it the tuner is handed back after a minute or so.
   clearInterval(P.live.keepalive);
   P.live.keepalive = setInterval(() => {
+    if (P?.live) whatsOn(P);
     if (P?.live?.feedId) api.get(`/api/livetv/live/${P.live.feedId}/index.m3u8?token=${encodeURIComponent(P.live.token)}`)
       .catch(() => {});
   }, 15000);
@@ -807,16 +1221,15 @@ async function loadLive() {
   if (!playsHlsItself(video)) await ensureHls();
   if (!P?.live || P.live.feedId !== r.id) return;           // closed while the library was being fetched
   if (playsHlsItself(video)) {
-    video.src = url;
+    video.src = P.live.back ? `${url}&step=1` : url;
     // hls.js is slower here but it does work, and a stuttering channel beats a black screen.
-    watchNative(video, () => !!P?.live && !P.hls && P.live.feedId === r.id, loadLive);
+    watchNative(video, () => !!P?.live && !P.hls && P.live.feedId === r.id, reopen);
   } else if (window.Hls && window.Hls.isSupported()) {
     const hls = new window.Hls({
       lowLatencyMode: false,
       // Broadcast television is not a low-latency problem: a few seconds behind the live edge costs
       // nothing and is the difference between steady playback and constant rebuffering.
-      liveSyncDurationCount: 4,
-      liveMaxLatencyDurationCount: 20,
+      ...(P.live.back ? { startPosition: 0, liveSyncDurationCount: 3 } : { liveSyncDurationCount: 4, liveMaxLatencyDurationCount: 20 }),
       liveDurationInfinity: true,
       maxBufferLength: 30, maxMaxBufferLength: 60, backBufferLength: 30,
       maxBufferHole: 1,
@@ -827,6 +1240,7 @@ async function loadLive() {
     // A buffer stall on live means we have drifted to the edge and run out: jump back to where the
     // stream actually is rather than waiting for segments that are still being written.
     const toLiveEdge = () => {
+      if (P.live.back) return;               // the past has no such edge: it waits where it is
       try {
         const s = video.seekable;
         if (s.length) video.currentTime = Math.max(0, s.end(s.length - 1) - 6);
@@ -844,23 +1258,138 @@ async function loadLive() {
         setTimeout(() => { if (P?.hls === hls) { hls.startLoad(); toLiveEdge(); } }, 1000);
         return;
       }
-      if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR && (P.live.recoveries = (P.live.recoveries || 0) + 1) <= 2) {
-        hls.recoverMediaError();
-        return;
-      }
-      hls.stopLoad();
-      showMessage('The channel stopped', 'The tuner stopped sending this channel. It may have been taken for a scan, or the signal dropped.', true);
+      if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR
+          && mendLive(`${data.details} ${data.error?.message || ''}`, /AddCodec|IncompatibleCodecs/.test(data.details))) return;
+      liveStopped();
     });
+    hls.on(window.Hls.Events.FRAG_BUFFERED, () => { if (P?.hls === hls) P.live.retries = 0; });   // it works again: forgiven
     hls.loadSource(url);
     hls.attachMedia(video);
   } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-    video.src = url;                       // Safari plays HLS itself
+    video.src = P.live.back ? `${url}&step=1` : url;                       // Safari plays HLS itself
   } else {
+    P.live.failed = 'picture_refused';
     return showMessage("This browser can't play live TV", 'LENTA needs a browser with HLS support.');
   }
   showSpinner(false);
+  P.inLoad = false;
   video.play().catch(() => {});
   keepAwake(true);
+}
+
+// ---- watching back (1.40.0) ------------------------------------------------------------------------------
+// A channel the provider keeps can be gone back in. What is on the screen has a time of day, and that is where it "is":
+// `live.back` is set while it comes from the past, with the time its stream begins at. Everything the present does stays as
+// it was; the past is another stream of the same channel, asked for by the time it is to begin.
+const FRESH = 30;                // seconds: nearer to now than this the provider may not have it yet
+const EDGE = 20;                 // and going forward to here is going back to live
+const LET_GO = 60000;            // paused this long, the provider's place is given back
+
+/** How far behind the present the picture is while it is live: what the player has in hand. */
+function liveLag() {
+  const v = P.video, s = v.seekable;
+  try { const d = s.length ? s.end(s.length - 1) - v.currentTime : 4; return d >= 0 && d < 60 ? d : 4; } catch { return 4; }
+}
+
+/** The time of day of what is on the screen, or of where it is going. */
+function liveAt() {
+  const { live } = P;
+  if (live.going) return live.going;
+  if (live.back) return live.back.at + (P.video.currentTime || 0);
+  return live.pausedAt || Date.now() / 1000 - liveLag();
+}
+const isNow = () => !P.live.back && !P.live.going && !(P.live.pausedAt && Date.now() / 1000 - P.live.pausedAt > EDGE);
+
+/** The programme at this moment. Where the guide knows nothing, the hour of the clock. */
+function airing(t) {
+  const on = (P.live.guide?.programmes || []).find((x) => x.start <= t && x.stop > t);
+  const h = Math.floor(t / 3600) * 3600;
+  return on && on.stop - on.start < 6 * 3600 ? on : { start: h, stop: h + 3600 };
+}
+
+const reopen = () => { if (P?.live) loadLive(P.live.back ? liveAt() : null); };
+
+function goLive() {
+  if (!P?.live?.canBack) return;
+  clearTimeout(P.skipTimer);
+  P.skipTimer = 0;
+  P.pauseWho = null;
+  if (!P.live.back && !P.live.going && !P.live.pausedAt) return;
+  logExpect();
+  P.live.going = null; P.live.pausedAt = null;
+  loadLive();
+  dockUpdate();
+}
+
+function seekLive(t, { gather = false } = {}) {
+  const { live, video } = P, now = Date.now() / 1000;
+  if (!live.canBack || !P.info) return;
+  t = Math.max(now - live.canBack * 3600 + 120, t);
+  if (live.back || live.going || live.pausedAt) {
+    if (t >= now - EDGE) { goLive(); return; }
+  } else {
+    if (t > liveAt() && liveLag() < 6) return;           // there is nothing beyond now
+    t = Math.min(t, now - 4);
+  }
+  logExpect(liveAt(), t);
+  clearTimeout(P.skipTimer);
+  P.skipTimer = 0;
+  const s = video.seekable, there = video.currentTime + t - liveAt();
+  if (!live.going && !live.letGone && s.length && there >= s.start(0) + 1 && there <= s.end(s.length - 1) - 2 && (live.back || (!live.pausedAt && now - t < 18))) {
+    video.currentTime = there;                          // it is in hand already
+    whatsOn(P);
+    return;
+  }
+  live.going = Math.min(t, now - FRESH);
+  whatsOn(P);
+  const mine = P, go = () => { if (P === mine) { P.skipTimer = 0; P.pauseWho = null; loadLive(live.going); } };
+  if (gather) { showSpinner(true); P.skipTimer = setTimeout(go, 350); } else go();
+  dockUpdate();
+}
+
+/** From the beginning of what is on; pressed again there, the programme before it. */
+function fromStart() {
+  if (!P?.live?.canBack) return;
+  const at = liveAt(), on = airing(at);
+  seekLive(at - on.start < 12 ? airing(on.start - 1).start : on.start);
+}
+function nextProgramme() { if (P?.live?.canBack) seekLive(airing(liveAt()).stop); }
+
+/** A pause on such a channel lasts as long as it lasts: after a while the provider is let go, and it goes on from there. */
+function pausedLive() {
+  const { live } = P;
+  if (!live?.canBack || live.going) return;
+  const at = liveAt(), mine = P;
+  if (!live.back) live.pausedAt = at;
+  clearTimeout(live.letGo);
+  live.letGo = setTimeout(() => {
+    if (P !== mine || !P.video.paused || live.going || !live.feedId) return;
+    if (live.back) live.pausedAt = at;
+    live.letGone = true;
+    clearInterval(live.keepalive);
+    if (P.hls) P.hls.stopLoad();
+    fetch(`/api/livetv/live/${live.feedId}?token=${encodeURIComponent(live.token)}`, { method: 'DELETE', credentials: 'same-origin', keepalive: true }).catch(() => {});
+    live.feedId = null;
+  }, LET_GO);
+}
+
+/** Play, after a pause on such a channel. True when it has to be asked for again; a short one goes on by itself. */
+function goOnFromPause() {
+  const { live } = P;
+  if (!live?.canBack || live.going) return false;
+  clearTimeout(live.letGo);
+  const at = live.pausedAt;
+  if (!live.letGone && (live.back || !at || Date.now() / 1000 - at < 14)) { live.pausedAt = null; return false; }
+  live.going = Math.min(at - 2, Date.now() / 1000 - FRESH);
+  loadLive(live.going);
+  dockUpdate();
+  return true;
+}
+
+/** Back to live, or to a moment, on the channel that is already open: from the guide. */
+export function liveTo(at) {
+  if (!P?.live) return;
+  if (at) seekLive(at); else goLive();
 }
 
 
@@ -870,15 +1399,90 @@ async function loadLive() {
 // server for nobody (1.24.0: a voice assistant switching films by address found it).
 let loads = 0;
 
+// ---- a long pause (1.28.1) -------------------------------------------------------------------------------
+// Paused, the player stops asking for video once its buffer is full, and the server stops a conversion
+// nobody has asked anything of for IDLE_TIMEOUT (90 s, transcode.py) — which is right: it frees the card.
+// But on resume the buffer played out and the next piece was asked of a conversion that no longer
+// existed, and "The stream stopped" covered the picture (Vlad, 30 Nov). So: after a pause of any length
+// worth asking about, ask whether the conversion is still there, and if not, build the stream again from
+// the second it stood at — before the buffer runs out, not after. A direct play has no conversion.
+const STALE_PAUSE = 20000;
+async function afterLongPause(mine) {
+  const sid = mine.sessionId;
+  if (!sid || mine.mode === 'direct' || mine.live) return;
+  let gone = false;
+  try {
+    const r = await fetch(`/api/hls/${sid}/index.m3u8`, { credentials: 'same-origin', cache: 'no-store' });
+    gone = r.status === 404;           // asking also tells a living conversion someone is here again
+  } catch { return; }                  // the network, not the conversion: hls.js deals with that
+  if (!gone || P !== mine || mine.sessionId !== sid) return;
+  tvNote('play', 'the conversion ended during the pause — building it again from here');
+  load(position());
+}
+// The net under it, for any other way a conversion goes away while watched: a stream that fails on the
+// network is rebuilt from where it stood, twice a minute at most, before the message is shown.
+const REBUILDS = 2, REBUILD_WINDOW = 60000;
+function rebuildStream() {
+  if (!P || P.live || P.mode === 'direct') return false;
+  const now = Date.now();
+  P.rebuilds = (P.rebuilds || []).filter(t => now - t < REBUILD_WINDOW);
+  if (P.rebuilds.length >= REBUILDS) return false;
+  P.rebuilds.push(now);
+  tvNote('play', 'the stream broke — building it again from here');
+  load(position(), { keepPaused: P.video.paused && !!P.pauseWho });
+  return true;
+}
+
+/** The film was handed over with its picture untouched and the screen cannot show it: have it converted (1.38.5).
+ *
+ *  Until then the answer to "nothing came up" was to build the very same stream again, which failed the very same way.
+ *  Said once per film: after that every start and every jump in it is a converted one.
+ */
+function convertInstead(why, at = position()) {
+  if (!P || P.live || P.mode !== 'remux' || P.convert) return false;
+  P.convert = true;
+  console.warn(`[LENTA player] ${why}: asking for this film to be converted`);
+  tvNote('play', `${why} — asking for the film to be converted`);
+  load(at, { keepPaused: P.video.paused && !!P.pauseWho });
+  return true;
+}
+// Looked at from the first second: video has arrived for the moment asked for, the film is not paused, and still not one
+// picture moves. A decoder that will not start says nothing, so somebody has to watch it.
+const STUCK_LOOKS = 7, STUCK_EVERY = 500;
+function watchPicture(video, seq, asked) {
+  let stuck = 0;
+  const timer = setInterval(() => {
+    if (!P || seq !== P.loadSeq || P.mode !== 'remux' || P.pauseWho) return clearInterval(timer);
+    if (P.shownOnce) return clearInterval(timer);
+    let ahead = 0;
+    for (let i = 0; i < video.buffered.length; i++) ahead = Math.max(ahead, video.buffered.end(i) - Math.max(video.currentTime, video.buffered.start(i)));
+    stuck = ahead <= 2 || video.paused ? 0 : stuck + (video.seeking ? 0.5 : 1);      // on its way to the place: twice as long
+    if (stuck < STUCK_LOOKS) return;
+    clearInterval(timer);
+    convertInstead('the picture never came', asked);
+  }, STUCK_EVERY);
+}
+
 async function load(position, { keepPaused = false } = {}) {
+  if (P) P.inLoad = true;       // a stream being rebuilt pauses the element; that is not a pause (1.26.14)
+  try { return await loadInner(position, { keepPaused }); } finally { if (P) setTimeout(() => { if (P) P.inLoad = false; }, 500); }
+}
+
+async function loadInner(position, { keepPaused = false } = {}) {
   const seq = P.loadSeq = ++loads;
+  logExpect();
+  clearTimeout(P.skipTimer);
+  P.skipTimer = 0;
+  P.wanted = position;
+  P.wantedAt = Date.now();
+  P.landed = null;
   showSpinner(true);
   let info;
   try {
     info = await api.post('/api/playback', {
       item_id: P.itemId, file_id: P.fileId, quality: P.quality, start: position,
       audio_index: P.audioIndex, subtitle_key: P.burnedKey, caps: capabilities(P.forceHls),
-      replace_session: P.sessionId,
+      replace_session: P.sessionId, convert: !!P.convert,
     });
   } catch (err) {
     if (!P || seq !== P.loadSeq) return;            // a film nobody is waiting for any more
@@ -893,12 +1497,14 @@ async function load(position, { keepPaused = false } = {}) {
     return;
   }
   P.info = info;
+  logSent(info, info.quality || P.quality);
   P.sessionId = info.session_id;
   P.offset = info.offset || 0;
   P.mode = info.mode;
   dockUpdate();
   const video = P.video;
   if (P.hls) { P.hls.destroy(); P.hls = null; }
+  P.shownOnce = false; P.shownFrom = null;      // from here on it is the new stream that is looked at
   if (info.mode !== 'direct' && !playsHlsItself(video)) {
     await ensureHls();
     if (!P || seq !== P.loadSeq) return;                    // closed while the library was being fetched
@@ -935,17 +1541,30 @@ async function load(position, { keepPaused = false } = {}) {
       }
     });
     hls.on(window.Hls.Events.ERROR, (_, data) => {
+      // 1.32.3: say what went wrong. Until now a stream that stopped left nothing anywhere — FFmpeg's log was
+      // clean and the console empty (The Terminator at 1:05:40, 11 Dec) — so the reason could not be found.
+      if (data && (data.fatal || data.type === window.Hls.ErrorTypes.NETWORK_ERROR)) {
+        const why = streamError(data);
+        console.warn(`[LENTA player] ${data.fatal ? 'fatal' : 'retrying'}: ${why}`);
+        tvNote('play', `stream ${data.fatal ? 'failed' : 'hiccup'}: ${why}`);
+        if (data.fatal && P) P.lastStreamError = why;
+      }
       if (!data.fatal || !P) return;
-      if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR && data.details !== 'bufferAddCodecError' && (P.recoveries = (P.recoveries || 0) + 1) <= 2) {
+      // Nothing has been shown yet: starting the same bytes again cannot help (1.38.5). Later on, one hiccup is only that.
+      if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR && !P.shownOnce && convertInstead(`the stream could not be read (${data.details})`, position)) return;
+      if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR && data.details !== 'bufferAddCodecError' && (P.recoveries = (P.recoveries || 0) + 1) <= (P.mode === 'remux' ? 1 : 2)) {
         hls.recoverMediaError();
         return;
       }
       hls.stopLoad();
+      if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR && convertInstead(`the stream could not be read (${data.details})`)) return;
+      if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR && rebuildStream()) return;   // 1.28.1
       if (data.details === 'bufferAddCodecError' || data.details === 'manifestIncompatibleCodecsError') {
         showMessage("This browser can't decode the stream", 'LENTA streams H.264 video with AAC audio. Use a current Chrome, Edge, Firefox or Safari.');
         return;
       }
-      showMessage('The stream stopped', 'The server stopped sending video. This usually means FFmpeg could not convert this file — the server log has the details.', true);
+      showMessage('The stream stopped', `The player could not go on with this stream (${P.lastStreamError || data.details}).`
+        + ' If it happens again at the same point, note what it says here.', true);
     });
     hls.loadSource(info.url);
     hls.attachMedia(video);
@@ -956,9 +1575,12 @@ async function load(position, { keepPaused = false } = {}) {
     return showMessage('This browser cannot play streams', 'Use a current version of Chrome, Edge, Firefox or Safari.');
   }
   if (P.speed) { video.defaultPlaybackRate = P.speed; video.playbackRate = P.speed; }
-  if (!keepPaused) video.play().catch(() => { /* autoplay blocked: user presses play */ });
+  // askPlay, not play().catch: an engine that answers play() with nothing stopped everything after this line, and
+  // with it the look at whether the film really got going (1.35.0).
+  if (!keepPaused) askPlay(video);
   if (P.stats) renderStats();
   watchStart(video, seq, position);
+  if (P.hls && P.mode === 'remux') watchPicture(video, seq, position);
 }
 
 /** Say, in the key watcher, how this film was handed to the screen and whether it ever arrived.
@@ -975,6 +1597,9 @@ function watchStart(video, seq, asked) {
   const look = (secs) => setTimeout(() => {
     if (!P || seq !== P.loadSeq) return;
     const v = P.video;
+    // 1.26.14: someone paused it — that is a choice, not a stall. Until now a pause in the first twenty
+    // seconds read as "nothing arrived", and the stream was rebuilt and started over the pause.
+    if (P.pauseWho) return;
     const err = v.error ? ` error ${v.error.code} ${v.error.message || ''}` : '';
     if (v.readyState >= 2 && v.currentTime > 0 && !v.paused) {
       tvNote('play', `playing after ${secs}s, at ${Math.round(position())}s of the film`);
@@ -991,10 +1616,23 @@ function watchStart(video, seq, asked) {
     if (P.mode === 'direct' && !P.forceHls) {
       tvNote('play', 'nothing arrived: asking the server to repackage it');
       P.forceHls = true;
-      load(position());
+      load(position(), { keepPaused: !!P.pauseWho });
     }
   }, secs * 1000);
   P.startTimer = look(6);
+}
+
+// One line naming what hls.js gave up on: its own words, the HTTP status, which piece and how long it took.
+function streamError(d) {
+  const parts = [d.details || d.type || 'error'];
+  const code = d.response?.code ?? d.networkDetails?.status;
+  if (code !== undefined && code !== null) parts.push(`HTTP ${code}`);
+  const f = d.frag;
+  if (f && f.sn !== undefined) parts.push(`piece ${f.sn}`);
+  const st = d.stats || f?.stats;
+  if (st?.loading?.start && st?.loading?.end) parts.push(`${Math.round(st.loading.end - st.loading.start)} ms`);
+  if (d.error?.message) parts.push(d.error.message);
+  return parts.join(', ');
 }
 
 function policy(ttfb, retries) {
@@ -1003,18 +1641,51 @@ function policy(ttfb, retries) {
     errorRetry: { maxNumRetry: retries, retryDelayMs: 1000, maxRetryDelayMs: 8000 } } };
 }
 
-const position = () => (P.mode === 'direct' ? 0 : P.offset) + (P.video.currentTime || 0);
+// Where the film is; while it is on its way somewhere else, where it is going (1.35.0). A converted film takes
+// seconds to get there, and until then this used to answer with where it had been: so four presses of ▶ asked
+// for ten seconds further four times over, and anything that rebuilt the stream meanwhile went back.
+const shownAt = () => (P.mode === 'direct' ? 0 : P.offset) + (P.video.currentTime || 0);
+const position = () => { settleWanted(); return P.wanted != null ? P.wanted : shownAt(); };
 const duration = () => (P.live ? 0 : P.info?.duration || P.video.duration || 0);
 
-function seekTo(t) {
+// ◀ ▶ and the ±10 s buttons: presses that come together add up, and the server is asked once, for where they end.
+function skipBy(secs) {
+  if (P?.live?.canBack) { seekLive(liveAt() + secs, { gather: true }); return; }
+  if (!P?.info || P.live) return;
+  seekTo(position() + secs, { gather: true });
+}
+
+function seekTo(t, { gather = false } = {}) {
   if (!P?.info || P.live) return;      // live is where it is; there is nothing either side of now
   t = Math.max(0, Math.min(t, duration() - 1));
-  if (P.mode === 'direct') { P.video.currentTime = t; return; }
+  logExpect(position(), t);
+  clearTimeout(P.skipTimer);
+  P.skipTimer = 0;
+  if (P.mode === 'direct' && P.wanted == null) { P.video.currentTime = t; return; }
   const rel = t - P.offset;
   const s = P.video.seekable;
   const end = s.length ? s.end(s.length - 1) : 0;
-  if (rel >= 0 && rel <= end - 2) P.video.currentTime = rel;
-  else load(t, { keepPaused: P.video.paused });   // outside what the server has made: start a new stream there
+  if (rel >= 0 && rel <= end - 2 && !P.inLoad) { P.wanted = null; P.video.currentTime = rel; return; }
+  // Outside what the server has made: a new stream from there.
+  const mine = P;
+  const go = () => { if (P === mine) { P.skipTimer = 0; load(t, { keepPaused: mine.keepPaused }); } };
+  if (P.wanted == null) P.keepPaused = P.video.paused;       // before a stream being rebuilt pauses the picture itself
+  P.wanted = t;
+  P.wantedAt = Date.now();
+  // The wait is set before anything asks where the film is: the old picture is still showing, and would be believed.
+  if (gather) { showSpinner(true); P.skipTimer = setTimeout(go, 350); } else go();
+  dockUpdate();
+}
+
+// The new stream is showing its picture: from here on the picture says where the film is. A stream that landed
+// somewhere else is believed as soon as it is seen to run.
+function settleWanted() {
+  if (P.wanted == null || P.skipTimer || P.inLoad) return;
+  const v = P.video, at = v.currentTime || 0;
+  if (v.readyState < 2 || v.seeking) return;
+  if (P.landed == null) P.landed = at;
+  const off = shownAt() - P.wanted;
+  if ((off > -2 && off < 12) || at > P.landed + 1.5 || Date.now() - P.wantedAt > 20000) { P.wanted = null; P.landed = null; }
 }
 
 // ---------------------------------------------------------------- UI state
@@ -1025,8 +1696,10 @@ function showSpinner(on) {
   else if (c.querySelector('.spinner')) c.innerHTML = '';
 }
 
+const FAILS = { "This browser can't decode the stream": 'cannot_decode', "This video can't play": 'cannot_decode', 'The stream stopped': 'stream_stopped', 'No playable file': 'no_file' };
 function showMessage(title, text, retry = false) {
   if (!P) return;
+  logFailed(P.live?.failed || FAILS[title] || 'not_started');
   P.root.querySelector('.player')?.classList.remove('idle');
   mount($('#pc'), html`<div class="message"><h3>${title}</h3><p>${text}</p>
     <div class="actions" style="justify-content:center">${retry ? html`<button class="btn primary" data-a="retry">Try again</button>` : ''}
@@ -1054,7 +1727,10 @@ function report(stateName) {
   if (!P?.info || P.live) return;      // nothing to remember: you cannot resume a broadcast
   P.lastReport = Date.now();
   const body = JSON.stringify({ item_id: P.itemId, position: position(), duration: duration(), state: stateName,
-    play_id: P.playId, mode: P.mode, quality: P.quality });
+    play_id: P.playId, mode: P.mode, quality: P.quality,
+    // 1.26.13: which device this is, by the name it was given — kept with the watch state for the
+    // history Jarvis reads. Never fails the report: a name it cannot read is just left out.
+    device: (() => { try { return deviceName(); } catch { return undefined; } })() });
   fetch('/api/progress', { method: 'POST', credentials: 'same-origin', keepalive: true,
     headers: { 'Content-Type': 'application/json' }, body }).catch(() => {});
 }
@@ -1112,20 +1788,21 @@ function renderSubs(t) {
 async function selectSubtitle(key) {
   const file = currentFile();
   const sub = file?.subtitles.find(s => s.key === key);
+  if ((key || null) !== P.subtitleKey) logNote('subtitles', sub ? sub.language || sub.lang || 'on' : 'off');
   P.cues = [];
   P.subtitleKey = null;
   lastSubText = null;
   if (!sub) {
-    if (P.burnedKey) { P.burnedKey = null; await load(position()); }
+    if (P.burnedKey) { P.burnedKey = null; await load(position(), { keepPaused: !!P.pauseWho }); }
     return;
   }
   if (sub.image) {   // picture subtitles need the server to draw them into the video
     P.burnedKey = key;
     P.subtitleKey = key;
-    await load(position());
+    await load(position(), { keepPaused: !!P.pauseWho });
     return;
   }
-  if (P.burnedKey) { P.burnedKey = null; await load(position()); }
+  if (P.burnedKey) { P.burnedKey = null; await load(position(), { keepPaused: !!P.pauseWho }); }
   P.subtitleKey = key;
   P.subDelay = Number(store.get(delayKey(file.id, key), '0')) || 0;
   try {
@@ -1184,7 +1861,9 @@ function qualityLabel(v) {
   return (QUALITIES.find(q => q[0] === v) || [v, v])[1];
 }
 const audioLabel = (a) => (a ? `${langName(a.lang || a.language)} (${(a.codec || '').toUpperCase()} ${channels(a.channels)})${a.title ? ` · ${a.title}` : ''}` : 'None');
-const subLabel = (s) => (s ? `${langName(s.lang || s.language)} (${s.image ? 'picture' : (s.codec || (s.external ? 'file' : 'text')).toUpperCase()})${s.forced ? ' forced' : ''}${s.downloaded ? ' · online' : ''}` : 'None');
+// A television has no file to pick from, so the upload is offered everywhere but there.
+const canUpload = () => !tvMode() && !document.documentElement.classList.contains('tv');
+const subLabel = (s) => (s ? `${langName(s.lang || s.language)} (${s.image ? 'picture' : (s.codec || (s.external ? 'file' : 'text')).toUpperCase()})${s.forced ? ' forced' : ''}${s.provider === 'upload' ? ' · uploaded' : s.downloaded ? ' · online' : ''}` : 'None');
 
 function settingsPanel(root) {
   const file = currentFile();
@@ -1227,7 +1906,7 @@ function settingsMenu(kind, anchor) {
     // encoder, which is how it was reported. See `fitsQuality`.
     items = QUALITIES.filter(([v]) => v === P.quality || !fitsQuality(v, currentFile()))
       .map(([v]) => ({ label: tick(v === P.quality, qualityLabel(v)), action: () => {
-        P.quality = v; store.set('quality', v); load(position(), { keepPaused: P.video.paused }).then(redraw);
+        P.quality = v; logNote('quality', v); store.set('quality', v); load(position(), { keepPaused: P.video.paused }).then(redraw);
       } }));
   } else if (kind === 'speed') {
     items = SPEEDS.map(([v, l]) => ({ label: tick(v === (P.video.playbackRate || 1), l), action: () => {
@@ -1236,14 +1915,18 @@ function settingsMenu(kind, anchor) {
   } else if (kind === 'audio') {
     const cur = P.info?.audio_index ?? file?.audio[0]?.index;
     items = (file?.audio || []).map(a => ({ label: tick(a.index === cur, audioLabel(a)), action: () => {
-      P.audioIndex = a.index === file.audio[0]?.index ? null : a.index;
+      logNote('audio', a.language || a.lang || '');
+      useAudio(a);
+      keepAudio(a);
       load(position(), { keepPaused: P.video.paused }).then(redraw);
     } }));
   } else if (kind === 'subs') {
     items = [{ label: tick(!P.subtitleKey, 'None'), action: () => selectSubtitle(null).then(redraw) },
       ...(file?.subtitles || []).map(s => ({ label: tick(s.key === P.subtitleKey, `${subLabel(s)}${s.title && !s.downloaded ? ` · ${s.title.slice(0, 40)}` : ''}`),
         action: () => selectSubtitle(s.key).then(redraw) })),
-      ...(state.features?.subtitles_online ? [{ sep: true }, { label: 'Search online…', action: () => { P.panel = null; openPanel('subsearch'); } }] : [])];
+      ...(state.features?.subtitles_online || canUpload() ? [{ sep: true }] : []),
+      ...(state.features?.subtitles_online ? [{ label: 'Search online…', action: () => { P.panel = null; openPanel('subsearch'); } }] : []),
+      ...(canUpload() ? [{ label: 'Upload…', action: () => { P.panel = null; openPanel('subupload'); } }] : [])];
   } else {
     const list = { subColor: SUB_COLORS, subPos: SUB_POS, subSize: SUB_SIZES }[kind];
     const cur = store.get(kind, list[0 + (kind === 'subSize')][0]);
@@ -1290,6 +1973,16 @@ function openPanel(kind) {
   dockUpdate();
   if (kind === 'settings') { settingsPanel(root); return; }
   if (kind === 'queue') { queuePanel(root); return; }
+  if (kind === 'subupload') {
+    mount(root, html`<div class="ppanel wide"><div><h4>Upload subtitles</h4><div id="psubupload"></div>
+      <button class="opt" data-a="tracks" style="margin-top:8px">${icon('back')} Back to tracks</button></div></div>`);
+    subtitleUpload($('#psubupload'), { itemId: P.itemId, fileId: P.fileId, onDone: (subs) => {
+      file.subtitles.push(...subs);
+      closePanel();
+      selectSubtitle(subs[0].key);
+    } });
+    return;
+  }
   if (kind === 'subsearch') {
     mount(root, html`<div class="ppanel wide"><div><h4>Find subtitles online</h4><div id="psubsearch"></div>
       <button class="opt" data-a="tracks" style="margin-top:8px">${icon('back')} Back to tracks</button></div></div>`);
@@ -1308,13 +2001,14 @@ function openPanel(kind) {
         ${file?.audio.length ? '' : html`<p class="note">No audio track</p>`}</div>
       <div><h4>Subtitles</h4><button class="opt ${!P.subtitleKey ? 'sel' : ''}" data-sub="">Off</button>
         ${(file?.subtitles || []).map(s => html`<button class="opt ${s.key === P.subtitleKey ? 'sel' : ''}" data-sub="${s.key}">
-          ${langName(s.lang || s.language)}${s.title && !s.downloaded ? ` · ${s.title.slice(0, 40)}` : ''}${s.forced ? ' (forced)' : ''}${s.downloaded ? ' · online' : s.external ? ' · file' : ''}</button>`)}
+          ${langName(s.lang || s.language)}${s.title && !s.downloaded ? ` · ${s.title.slice(0, 40)}` : ''}${s.forced ? ' (forced)' : ''}${s.provider === 'upload' ? ' · uploaded' : s.downloaded ? ' · online' : s.external ? ' · file' : ''}</button>`)}
         ${P.subtitleKey && !P.burnedKey ? html`<div class="subdelay"><span>Timing</span>
           <button class="pbtn sm" data-delay="-0.25" title="Show subtitles earlier (G)">−</button>
           <b id="psubdelay">${fmtDelay(P.subDelay)}</b>
           <button class="pbtn sm" data-delay="0.25" title="Show subtitles later (H)">+</button>
           <button class="pbtn sm reset" data-delay="reset" title="Reset">0</button></div>` : ''}
         ${state.features?.subtitles_online ? html`<button class="opt search-online" data-a="subsearch">${icon('search')} Search online…</button>` : ''}
+        ${canUpload() ? html`<button class="opt search-online" data-a="subupload">${icon('plus')} Upload…</button>` : ''}
         ${(file?.subtitles || []).some(s => s.image) ? html`<p class="note">Picture-based subtitles are drawn into the video by the server.</p>` : ''}</div>
     </div>`);
   } else {
@@ -1381,17 +2075,18 @@ function act(a, el) {
     case 'minimize': return minimizePlayer();
     case 'details': return openDetails();
     case 'expand': return expandPlayer();
-    case 'toggle': return v.paused ? v.play() : v.pause();
-    case 'back10': return seekTo(position() - 10);
-    case 'fwd10': return seekTo(position() + 10);
+    case 'toggle': return v.paused ? playByHand() : pauseBy('you');
+    case 'back10': return skipBy(-10);
+    case 'fwd10': return skipBy(10);
     case 'mute': v.muted = !v.muted; store.set('muted', v.muted ? '1' : '0'); return;
     case 'next': return playNext();
     case 'dismiss': P.upNextDismissed = true; $('#pupnext-root').innerHTML = ''; return;
     case 'tracks': case 'quality': return openPanel(a);
     case 'subsearch': P.panel = null; return openPanel('subsearch');
+    case 'subupload': P.panel = null; return openPanel('subupload');
     case 'stats': P.stats = !P.stats; return renderStats();
     case 'retry':
-      if (P.live) { P.live.feedId = null; return loadLive(); }     // start the channel again from scratch
+      if (P.live) { P.live.mends = []; P.live.converted = false; return reopen(); }     // start the channel again from scratch
       P.forceHls = P.forceHls || P.mode === 'direct';
       return load(position());
     case 'fullscreen':
@@ -1416,7 +2111,8 @@ function wire() {
     if (audio) {
       const idx = Number(audio.dataset.audio);
       const a = currentFile()?.audio.find(x => x.index === idx);
-      P.audioIndex = idx === currentFile()?.audio[0]?.index ? null : idx;
+      logNote('audio', currentFile()?.audio.find((a) => a.index === idx)?.language || '');
+      if (a) { useAudio(a); keepAudio(a); }
       closePanel();
       return load(position(), { keepPaused: v.paused });
     }
@@ -1434,11 +2130,11 @@ function wire() {
     const sub = e.target.closest('[data-sub]');
     if (sub) { closePanel(); return selectSubtitle(sub.dataset.sub || null); }
     const q = e.target.closest('[data-quality]');
-    if (q) { P.quality = q.dataset.quality; store.set('quality', P.quality); closePanel(); return load(position(), { keepPaused: v.paused }); }
+    if (q) { P.quality = q.dataset.quality; logNote('quality', P.quality); store.set('quality', P.quality); closePanel(); return load(position(), { keepPaused: v.paused }); }
     if (P.mini) { expandPlayer(); return; }                  // mini player: a click on the picture opens it again
     if (P.panel && !e.target.closest('.ppanel')) { closePanel(); return; }
     if (el.classList.contains('touch')) return;          // touch: taps are handled below
-    if (e.target === v || e.target.closest('.center')) { v.paused ? v.play() : v.pause(); }
+    if (e.target === v || e.target.closest('.center')) { v.paused ? playByHand() : pauseBy('you'); }
   });
   el.addEventListener('dblclick', (e) => { if (!el.classList.contains('touch') && (e.target === v || e.target.closest('.center'))) act('fullscreen'); });
   el.addEventListener('mousemove', (e) => { if (!el.classList.contains('touch')) poke(); });
@@ -1458,7 +2154,7 @@ function wire() {
       clearTimeout(tapTimer);
       streak = streakSide === side ? streak + 1 : 1;
       streakSide = side;
-      seekTo(position() + (side === 'left' ? -10 : 10));
+      skipBy(side === 'left' ? -10 : 10);
       flash(side, streak * 10);
       lastTap = now;
       return;
@@ -1493,14 +2189,37 @@ function wire() {
   P.pinchedAt = () => pinchEnd;
 
   const playIcons = (name) => ['#pplay2'].forEach(id => { const b = $(id); if (b) mount(b, icon(name)); });
-  v.addEventListener('play', () => { playIcons('pause'); poke(); keepAwake(true); keepMini(); });
-  v.addEventListener('pause', () => { playIcons('play'); el.classList.remove('idle'); report('paused'); keepAwake(false); keepMini(); });
-  v.addEventListener('waiting', () => showSpinner(true));
+  v.addEventListener('play', () => {
+    if (P) {
+      P.pauseWho = null; P.restoredPaused = false;
+      const was = P.pausedAt;
+      P.pausedAt = 0;
+      if (was && !P.inLoad && Date.now() - was >= STALE_PAUSE) afterLongPause(P);     // 1.28.1
+    }
+    playIcons('pause'); poke(); keepAwake(true); keepMini();
+    if (P?.logPaused) { P.logPaused = false; logResume(); }
+  });
+  v.addEventListener('pause', () => {
+    if (P?.live && !P.inLoad && !v.ended) pausedLive();
+    if (P && !P.inLoad && !v.ended) { P.pausedAt = Date.now(); if (!P.logPaused) { P.logPaused = true; logPause(P.pauseWho); } }
+    playIcons('play'); el.classList.remove('idle'); report('paused'); keepAwake(false); keepMini();
+    // 1.26.14: a pause nobody named — not a button, a key, a command, a stop, the end of the film or a
+    // stream being rebuilt — is the device's own doing. "Never paused unless I said pause": play again.
+    if (P && !P.pauseWho && !v.ended && !P.inLoad) setTimeout(guardPause, 400);
+  });
+  v.addEventListener('waiting', () => { showSpinner(true); logWaiting(v.paused || v.seeking); });
+  v.addEventListener('timeupdate', () => {      // has this stream shown a moving picture yet? (convertInstead)
+    if (!P || P.video !== v || P.shownOnce || v.paused || v.seeking || v.readyState < 3) return;
+    if (P.shownFrom == null) P.shownFrom = v.currentTime;
+    else if (v.currentTime > P.shownFrom + 0.3) P.shownOnce = true;
+  });
+  v.addEventListener('timeupdate', () => { if (!v.paused && !v.seeking) logMoving(v.currentTime); });
   v.addEventListener('seeking', () => showSpinner(true));
   v.addEventListener('playing', () => showSpinner(false));
   v.addEventListener('seeked', () => showSpinner(false));
   v.addEventListener('canplay', () => showSpinner(false));
   v.addEventListener('ended', () => {
+    if (P?.live?.back) { reopen(); return; }                 // the end of this stream of the past, not of the past
     if (P.mode !== 'direct' && P.offset + v.duration < duration() - 5) return;  // stream gap, not the real end
     report('stopped');
     if (P.info?.next_id && !P.upNextDismissed && autoplayOn()) playNext();
@@ -1509,10 +2228,11 @@ function wire() {
   v.addEventListener('error', () => {
     if (!P) return;
     tvNote('play', `the picture reported error ${v.error?.code ?? '?'} ${v.error?.message || ''}`);
+    if (P.live) { mendLive(`error ${v.error?.code ?? '?'} ${v.error?.message || ''}`); return; }
     if (P.hls) return;
     if (P.mode === 'direct' && !P.forceHls) {   // the browser refused the file: let the server repackage it
       P.forceHls = true;
-      load(position());
+      load(position(), { keepPaused: !!P.pauseWho });      // a pause someone chose survives the repair
       return;
     }
     showMessage("This video can't play", 'The browser could not decode the stream.', true);
@@ -1554,8 +2274,8 @@ function onKey(e) {
   const k = e.key;
   const handled = {
     ' ': () => act('toggle'), k: () => act('toggle'),
-    ArrowLeft: () => seekTo(position() - 10), ArrowRight: () => seekTo(position() + 10),
-    j: () => seekTo(position() - 10), l: () => seekTo(position() + 10),
+    ArrowLeft: () => skipBy(-10), ArrowRight: () => skipBy(10),
+    j: () => skipBy(-10), l: () => skipBy(10),
     ArrowUp: () => { v.volume = Math.min(1, v.volume + 0.1); v.muted = false; },
     ArrowDown: () => { v.volume = Math.max(0, v.volume - 0.1); },
     f: () => act('fullscreen'), m: () => act('mute'), n: () => playNext(),
@@ -1571,4 +2291,14 @@ function onKey(e) {
   if (handled) { e.preventDefault(); e.stopPropagation(); handled(); poke(); }
 }
 
-window.addEventListener('pagehide', () => { if (P) report('stopped'); });
+// Leaving the page — a reload, the tab sent to another address, the tab closed — has to let the server go
+// too (1.32.3). It used to say "stopped" and leave the stream running for nobody until the server's own
+// clean-up found it, ninety seconds or more later: Jarvis moving the PC from film to film ("next", 11 Dec)
+// left one conversion behind per film. A mini player put back after a reload starts a stream of its own.
+window.addEventListener('pagehide', () => {
+  if (!P) return;
+  report('stopped');
+  if (P.sessionId) fetch(`/api/hls/${P.sessionId}`, { method: 'DELETE', credentials: 'same-origin', keepalive: true }).catch(() => {});
+  if (P.live?.feedId) fetch(`/api/livetv/live/${P.live.feedId}?token=${encodeURIComponent(P.live.token)}`,
+    { method: 'DELETE', credentials: 'same-origin', keepalive: true }).catch(() => {});
+});

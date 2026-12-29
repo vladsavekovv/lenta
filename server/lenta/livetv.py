@@ -19,15 +19,19 @@ Playlists (m3u, or an Xtream Codes login) are read straight into the same channe
 """
 from __future__ import annotations
 
+import contextlib
+import functools
 import json
+import os
 import re
+import sqlite3
+import tempfile
 import threading
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
+from pathlib import Path
 
-from . import dvb, livestream, logs, safefetch
+from . import dvb, iptv, livestream, logs
+from .config import DATA_DIR
 from .db import db, get_setting
 
 log = logs.get("livetv")
@@ -37,8 +41,6 @@ _state: dict[int, dict] = {}         # source id -> what the running scan is doi
 _stops: dict[int, threading.Event] = {}     # source id -> its "please stop" switch (never leaves the server)
 _traces: dict[int, list[str]] = {}   # source id -> what the last scan saw, frequency by frequency
 _watcher: threading.Thread | None = None
-
-USER_AGENT = "LENTA/1.0 (live tv)"
 
 
 # ---------------------------------------------------------------- what to try when nothing is known
@@ -125,9 +127,12 @@ def source(sid: int) -> dict | None:
 
 
 def add_source(kind: str, name: str, config: dict) -> int:
+    """A tuner that appears while an internet provider is in use waits, switched off: the same stick in another USB port
+    is a new one to LENTA, and would otherwise put its channels back among the provider's by itself."""
     with db() as con:
+        on = kind != "tuner" or not con.execute("SELECT 1 FROM tv_sources WHERE enabled = 1 AND kind != 'tuner'").fetchone()
         cur = con.execute("INSERT INTO tv_sources(kind, name, config, enabled, status, created_at) "
-                          "VALUES(?,?,?,1,'idle',?)", (kind, name, json.dumps(config), time.time()))
+                          "VALUES(?,?,?,?,'idle',?)", (kind, name, json.dumps(config), int(on), time.time()))
         return cur.lastrowid
 
 
@@ -139,10 +144,14 @@ def _set(sid: int, **fields) -> None:
         con.execute(f"UPDATE tv_sources SET {cols} WHERE id = ?", (*fields.values(), sid))
 
 
-def channels(source_id: int | None = None, include_hidden: bool = True) -> list[dict]:
+def channels(source_id: int | None = None, include_hidden: bool = True, include_off: bool = False) -> list[dict]:
+    """The channels of the sources that are switched on. One that is switched off is kept whole — its channels, their
+    numbers, logos and guide — and appears nowhere until it is switched on again (1.36.0; it used to go on showing)."""
     q = ("SELECT c.*, s.kind AS source_kind, s.name AS source_name FROM tv_channels c "
          "JOIN tv_sources s ON s.id = c.source_id")
     where, args = [], []
+    if not include_off:
+        where.append("s.enabled = 1")
     if source_id:
         where.append("c.source_id = ?")
         args.append(source_id)
@@ -155,20 +164,30 @@ def channels(source_id: int | None = None, include_hidden: bool = True) -> list[
         rows = [dict(r) for r in con.execute(q, args)]
     for r in rows:
         r["tune"] = json.loads(r["tune"] or "{}")
+        r["back"] = back_hours(r)
     return rows
+
+
+BACK_MAX = 24                   # hours. The provider may keep more; this much was asked for and tried
+
+
+def back_hours(c: dict) -> int:
+    """How far back this channel can be watched. Nothing with a tuner: nobody keeps a broadcast for it."""
+    return 0 if c.get("source_kind", "tuner") == "tuner" else min(BACK_MAX, int(c["tune"].get("back") or 0))
 
 
 def channel(cid: int) -> dict | None:
     """One channel, with the tuning details and the stick it belongs to — what watching it needs."""
     with db() as con:
         row = con.execute(
-            "SELECT c.*, s.kind AS source_kind, s.name AS source_name, s.config AS source_config_raw "
+            "SELECT c.*, s.kind AS source_kind, s.name AS source_name, s.config AS source_config_raw, s.enabled AS source_on "
             "FROM tv_channels c JOIN tv_sources s ON s.id = c.source_id WHERE c.id = ?", (cid,)).fetchone()
     if not row:
         return None
     out = dict(row)
     out["tune"] = json.loads(out["tune"] or "{}")
     out["source_config"] = json.loads(out.pop("source_config_raw") or "{}")
+    out["back"] = back_hours(out)
     return out
 
 
@@ -227,7 +246,7 @@ def detect(write: bool = True) -> list[dict]:
     desk with one aerial lead, so LENTA keeps one entry listing both inputs, and scans once.
     """
     # Never question an input that is carrying a channel: see dvb.adapters().
-    found = dvb.adapters(skip={(f.adapter, f.index) for f in livestream.active()})
+    found = dvb.adapters(skip={(f.adapter, f.index) for f in livestream.active() if not f.net})
     out = [fe.as_dict() for fe in found]
     if not write:
         return out
@@ -503,81 +522,34 @@ def _playlist_kind(name: str, group: str, url: str) -> str:
     return "radio" if RADIO_HINT.search(group or "") or RADIO_HINT.search(name or "") else "tv"
 
 
-def parse_m3u(text: str) -> list[dict]:
-    """An #EXTM3U playlist: name, logo, group and channel number where the file gives them."""
-    out, pending = [], None
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line:
-            continue
-        if line.upper().startswith("#EXTINF"):
-            attrs = dict(re.findall(r'([\w-]+)="([^"]*)"', line))
-            name = line.split(",", 1)[1].strip() if "," in line else ""
-            pending = {"name": attrs.get("tvg-name") or name or "Channel",
-                       "logo": attrs.get("tvg-logo") or None,
-                       "uid": attrs.get("tvg-id") or attrs.get("tvg-name") or name,
-                       "group": attrs.get("group-title") or "",
-                       "number": int(attrs["tvg-chno"]) if attrs.get("tvg-chno", "").isdigit() else None}
-        elif line.startswith("#"):
-            continue
-        elif pending is not None:
-            pending["tune"] = {"url": line}
-            group = pending.pop("group", "")
-            pending["provider"] = group or None
-            pending["uid"] = pending["uid"] or line
-            pending["kind"] = _playlist_kind(pending["name"], group, line)
-            out.append(pending)
-            pending = None
-        else:                                     # a bare list of addresses
-            out.append({"uid": line, "name": line.rsplit("/", 1)[-1] or line, "tune": {"url": line}})
-    return out
-
-
-PLAYLIST_MAX = 32_000_000       # a 200,000-channel M3U is about 20 MB; past this it is not a playlist
-
-
-def _fetch(url: str, timeout: int = 30) -> str:
-    """The playlist or Xtream answer. `allow_private` because this is an address he typed himself and
-    an IPTV box on his own network is a perfectly ordinary thing to point LENTA at. The **limit** is
-    the fix here: `resp.read()` had none, and a server that never stops sending was a way to take the
-    whole thing down from outside."""
-    data, _ctype = safefetch.get(url, allow_private=True, limit=PLAYLIST_MAX, timeout=timeout,
-                                 headers={"User-Agent": USER_AGENT})
-    return data.decode("utf-8", "replace")
-
-
 def scan_playlist(sid: int) -> dict:
-    """Read an m3u playlist, or ask an Xtream Codes server for its channel list."""
+    """Read an m3u playlist, or ask an Xtream Codes server for its channel list. The reading itself is in iptv.py."""
     src = source(sid)
     if not src:
         return {"error": "That source is gone."}
-    cfg, state = src["config"], _state.setdefault(sid, {})
-    state.update({"running": True, "done": 0, "total": 1, "found": 0, "label": "reading the playlist"})
+    if any(f.net and f.net["source"]["id"] == sid for f in livestream.active()):
+        return {"error": "A channel from this list is on. Reading the list again would end it."}
+    state = _state.setdefault(sid, {})
+    state.update({"running": True, "done": 0, "total": 1, "found": 0, "label": "the list"})
+    iptv.postpone(sid)                    # its guide comes after it, in extras() below
     _set(sid, status="scanning")
     try:
-        if src["kind"] == "xtream":
-            base = cfg["url"].rstrip("/")
-            auth = f"username={urllib.parse.quote(cfg['username'])}&password={urllib.parse.quote(cfg['password'])}"
-            raw = _fetch(f"{base}/player_api.php?{auth}&action=get_live_streams")
-            items = json.loads(raw)
-            found = [{"uid": str(it.get("stream_id")), "name": it.get("name") or f"Channel {it.get('stream_id')}",
-                      "logo": it.get("stream_icon") or None,
-                      "number": int(it["num"]) if str(it.get("num", "")).isdigit() else None,
-                      "provider": src["name"],
-                      "tune": {"url": f"{base}/live/{cfg['username']}/{cfg['password']}/{it.get('stream_id')}.ts"}}
-                     for it in items if it.get("stream_id")]
-        else:
-            found = parse_m3u(_fetch(cfg["url"]))
-    except (urllib.error.URLError, OSError, ValueError, KeyError) as ex:
-        msg = getattr(ex, "reason", None) or str(ex)
-        _attempted(sid, status=f"error: {msg}")
+        found = iptv.read(src)
+        if not found:
+            raise iptv.ProviderError("The address answered, but there are no channels in what it sent.")
+        for ch in found:
+            ch["kind"] = _playlist_kind(ch["name"], ch["group"], ch["url"])
+        total = iptv.save(src, found)
+    except (iptv.ProviderError, KeyError) as ex:
+        _attempted(sid, status=f"error: {ex}")
         state["running"] = False
-        return {"error": f"The playlist could not be read ({msg})."}
-    total = _save_channels(sid, found)
-    provider = next((c.get("provider") for c in found if c.get("provider")), None)
+        return {"error": str(ex)}
     state.update({"running": False, "done": 1, "found": len(found)})
-    _attempted(sid, status=f"found {len(found)} channels", provider=provider, found=total)
-    log.info("%s: %d channels from the playlist", src["name"], len(found))
+    with db() as con:
+        shown = con.execute("SELECT COUNT(*) FROM tv_channels WHERE source_id = ? AND hidden = 0", (sid,)).fetchone()[0]
+    _attempted(sid, status=f"{shown} shown, {total - shown} hidden", found=total)
+    log.info("%s: %d channels on the list, %d shown", src["name"], len(found), shown)
+    threading.Thread(target=iptv.extras, args=(source(sid),), daemon=True, name=f"iptv-extras-{sid}").start()
     return {"found": len(found)}
 
 
@@ -610,6 +582,156 @@ def scan_async(sid: int, **kw) -> None:
                      name=f"livetv-scan-{sid}").start()
 
 
+# ---------------------------------------------------------------- one Live TV in place of another
+BACKUPS = DATA_DIR / "backups"
+TABLES = ("tv_sources", "tv_channels", "tv_programmes")
+
+
+class BackupFailed(Exception):
+    """In words for the page. Nothing has been changed when this is raised."""
+
+
+@contextlib.contextmanager
+def _local_copy(path: Path):
+    """A backup opened from a copy on the server's own disk.
+
+    Never where it lies: the data folder may be on a NAS, and SQLite locks every file it opens. A Windows share
+    (CIFS) can refuse that lock for ever — "database is locked", on a file nobody else has ever touched (Vlad's
+    server, 26 Dec). So SQLite only ever sees local files here, and the NAS only plain reads and writes."""
+    with tempfile.TemporaryDirectory(prefix="lenta-") as d:
+        local = Path(d) / "livetv.db"
+        local.write_bytes(path.read_bytes())
+        con = sqlite3.connect(local)
+        con.row_factory = sqlite3.Row
+        try:
+            yield con
+        finally:
+            con.close()
+
+
+def backup() -> str:
+    """Everything Live TV knows, in a file of its own beside the database: sources, channels as arranged, and the guide."""
+    try:
+        with tempfile.TemporaryDirectory(prefix="lenta-") as d:      # made here and carried over whole: see _local_copy
+            local = Path(d) / "livetv.db"
+            out = sqlite3.connect(local)
+            try:
+                with db() as con, out:
+                    for t in TABLES:
+                        rows = con.execute(f"SELECT * FROM {t}").fetchall()
+                        cols = [r["name"] for r in con.execute(f"PRAGMA table_info({t})")]
+                        out.execute(f"CREATE TABLE {t} ({', '.join(cols)})")
+                        out.executemany(f"INSERT INTO {t} VALUES ({', '.join('?' * len(cols))})", [tuple(r) for r in rows])
+                n = out.execute("SELECT COUNT(*) FROM tv_channels").fetchone()[0]
+            finally:
+                out.close()
+            data = local.read_bytes()
+        BACKUPS.mkdir(parents=True, exist_ok=True)
+        while True:
+            name = time.strftime("livetv-%Y%m%d-%H%M%S.db")
+            path = BACKUPS / name
+            if not path.exists():
+                break
+            time.sleep(0.3)                        # two in one second: the second waits for its own name
+        part = path.with_suffix(".part")
+        # 0600 where the folder can hold it: it carries the provider's address, which is as good as a password
+        with os.fdopen(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(part, path)
+        if path.read_bytes() != data:
+            raise OSError("what was written does not read back the same")
+    except (OSError, sqlite3.Error) as ex:
+        log.warning("live tv could not be backed up in %s: %s", BACKUPS, ex)
+        raise BackupFailed(f"Live TV could not be backed up, so nothing was changed. {ex}") from ex
+    log.info("live tv backed up: %s (%d channels)", name, n)
+    return name
+
+
+@functools.lru_cache(maxsize=64)
+def _in_backup(name: str, size: int, when: float) -> tuple | None:
+    """What a backup holds. Remembered for as long as the file is the same one: the page asks again and again."""
+    try:
+        with _local_copy(BACKUPS / name) as con:
+            return tuple((r[0], r[1], bool(r[2])) for r in con.execute(
+                "SELECT s.name, (SELECT COUNT(*) FROM tv_channels c WHERE c.source_id = s.id), s.enabled FROM tv_sources s ORDER BY s.id"))
+    except (OSError, sqlite3.Error):
+        return None
+
+
+def backups(limit: int = 10) -> list[dict]:
+    out = []
+    for p in sorted(BACKUPS.glob("livetv-*.db"), reverse=True) if BACKUPS.is_dir() else []:
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        held = _in_backup(p.name, st.st_size, st.st_mtime) if st.st_size else None      # empty: one that failed, on 1.36.0
+        if held is None:
+            continue
+        out.append({"name": p.name, "when": st.st_mtime, "sources": [{"name": n, "channels": c, "on": e} for n, c, e in held]})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def restore(name: str) -> bool:
+    """Live TV exactly as it was in that file, in place of what is there now. What is there now is backed up first."""
+    path = BACKUPS / Path(name).name
+    if not re.fullmatch(r"livetv-\d{8}-\d{6}\.db", Path(name).name) or not path.is_file():
+        return False
+    try:
+        with _local_copy(path) as old:
+            data = {t: [dict(r) for r in old.execute(f"SELECT * FROM {t}")] for t in TABLES}
+    except (OSError, sqlite3.Error) as ex:
+        raise BackupFailed(f"That backup cannot be read, so nothing was changed. {ex}") from ex
+    backup()
+    livestream.stop_all()
+    with db() as con:
+        for t in reversed(TABLES):
+            con.execute(f"DELETE FROM {t}")
+        for t in TABLES:
+            have = {r["name"] for r in con.execute(f"PRAGMA table_info({t})")}
+            for r in data[t]:
+                r = {k: v for k, v in r.items() if k in have}
+                con.execute(f"INSERT INTO {t} ({', '.join(r)}) VALUES ({', '.join('?' * len(r))})", tuple(r.values()))
+    log.info("live tv put back from %s", name)
+    return True
+
+
+def use_only(sid: int) -> None:
+    """This source is Live TV now. The others are switched off and kept, so that going back is one press."""
+    for f in livestream.active():
+        if f.source_id != sid:
+            livestream.stop(f.id)
+    for s in sources():
+        if s["id"] != sid and (s.get("scan") or {}).get("running"):
+            stop_scan(s["id"])
+    with db() as con:
+        con.execute("UPDATE tv_sources SET enabled = (id = ?)", (sid,))
+
+
+_back_asked: set[int] = set()
+
+
+def _tend_playlists() -> None:
+    """Once a day the list, twice a day the guide — and never while a channel from it is on, which reading it would end."""
+    for src in sources():
+        if src["kind"] == "tuner" or not src["enabled"] or (src.get("scan") or {}).get("running"):
+            continue
+        if any(f.net and f.net["source"]["id"] == src["id"] for f in livestream.active()):
+            continue
+        # The guide always comes after the list. One provider, asked for the guide alone, answered with an empty one, three times
+        # in a day (28 Dec 2026); its own advice for players is to load the two together.
+        # A list read before 1.40.0 was not asked which channels can be watched back: read it once now, not tomorrow.
+        new = src["kind"] == "m3u" and not src["config"].get("back") and src["id"] not in _back_asked
+        if time.time() - (src["last_scan"] or 0) > iptv.LIST_EVERY or iptv.due(src) or new:
+            _back_asked.add(src["id"])
+            with SCAN_LOCK:
+                scan_playlist(src["id"])
+
+
 # ---------------------------------------------------------------- the quiet background work
 def _watch_loop() -> None:
     """Look for tuners now and then; scan a new one once, without being asked."""
@@ -618,6 +740,7 @@ def _watch_loop() -> None:
         try:
             detect()
             auto = (get_setting("livetv_auto_scan") or "1") != "0"
+            _tend_playlists()
             for src in sources():
                 if not auto or not src["enabled"] or src["kind"] != "tuner" or src["last_scan"]:
                     continue

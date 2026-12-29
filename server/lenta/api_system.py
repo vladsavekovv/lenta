@@ -81,7 +81,8 @@ def system_info(user: dict = Depends(auth.current_user)):
         libs = [dict(r) for r in con.execute("SELECT id, kind FROM libraries")]
         mine = [lb for lb in libs if allowed is None or lb["id"] in allowed]
         if any(lb["kind"] == "livetv" for lb in mine):
-            counts["channel"] = con.execute("SELECT COUNT(*) FROM tv_channels WHERE hidden = 0").fetchone()[0]
+            counts["channel"] = con.execute("SELECT COUNT(*) FROM tv_channels c JOIN tv_sources s ON s.id = c.source_id "
+                                            "WHERE c.hidden = 0 AND s.enabled = 1").fetchone()[0]
         users = con.execute("SELECT COUNT(*) FROM users").fetchone()[0] if user["is_admin"] else None
 
     info = {

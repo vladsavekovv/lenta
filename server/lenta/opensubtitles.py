@@ -15,7 +15,9 @@ from .config import VERSION
 from .db import get_setting
 
 log = logs.get("subtitles")
-API = "https://api.opensubtitles.com/api/v1"
+# LENTA_OPENSUBTITLES_API exists for tests only (tests/test_subtitle_search.py points it at a fake service);
+# nothing in the installer or the image sets it.
+API = os.environ.get("LENTA_OPENSUBTITLES_API") or "https://api.opensubtitles.com/api/v1"
 USER_AGENT = f"LENTA v{VERSION}"
 
 _token = {"value": None, "base": None, "user": None, "expires": 0.0}
@@ -23,7 +25,11 @@ _token_lock = threading.Lock()
 
 
 class SubtitleError(Exception):
-    pass
+    """A refusal from OpenSubtitles. `kind` says which (1.26.6): "limit" (the daily download quota),
+    "rejected" (the API key or account), or "service" (anything else the service answered)."""
+    def __init__(self, message: str, kind: str = "service"):
+        super().__init__(message)
+        self.kind = kind
 
 
 def movie_hash(path: str) -> str | None:
@@ -84,18 +90,24 @@ class OpenSubtitles:
         msg = self._message(r)
         log.warning("OpenSubtitles %s failed with HTTP %s: %s", what, r.status_code, msg)
         if r.status_code in (406, 429):
-            raise SubtitleError(msg or "OpenSubtitles download limit reached for today. Try again later.")
+            raise SubtitleError(msg or "OpenSubtitles download limit reached for today. Try again later.", "limit")
         if r.status_code in (401, 403) and what != "login":
-            raise SubtitleError(msg or "OpenSubtitles rejected the API key. Check Server admin › Settings.")
+            raise SubtitleError(msg or "OpenSubtitles rejected the API key. Check Server admin › Settings.", "rejected")
         raise SubtitleError(f"OpenSubtitles {what} failed (HTTP {r.status_code})" + (f": {msg}" if msg else ""))
 
-    def login(self) -> None:
+    @staticmethod
+    def forget_login() -> None:
+        _token.update(value=None, base=None, user=None, expires=0.0)
+
+    def login(self, fresh: bool = False) -> None:
         if not self.username or not self.password:
             return
         if "@" in self.username:
             raise SubtitleError("OpenSubtitles needs your username, not your email address. "
                                 "Your username is shown on your profile at opensubtitles.com.")
         with _token_lock:
+            if fresh:
+                self.forget_login()
             if _token["value"] and _token["user"] == self.username and _token["expires"] > time.time():
                 return
             r = self.client.post(f"{API}/login", headers=self._headers(),
@@ -104,16 +116,30 @@ class OpenSubtitles:
             _token.update(value=data.get("token"), base=data.get("base_url") or None, user=self.username,
                           expires=time.time() + 20 * 3600)
 
+    def _signed(self, method: str, path: str, **kw) -> httpx.Response:
+        """A request that carries the sign-in token. OpenSubtitles can drop a token long before LENTA's
+        20 hours are up — on one server, 16 Nov 2026, one from 21:36 was answered "Invalid token" at 12:09 —
+        and LENTA used to go on sending the dead one until it restarted. Now a refused token is forgotten,
+        LENTA signs in again once, and the request is repeated."""
+        had = _token["value"]
+        r = self.client.request(method, f"{self._base()}{path}", headers=self._headers(auth=True), **kw)
+        if r.status_code in (401, 403) and had:
+            log.info("OpenSubtitles refused the sign-in (%s); signing in again", self._message(r) or r.status_code)
+            self.forget_login()
+            self.login()
+            r = self.client.request(method, f"{self._base()}{path}", headers=self._headers(auth=True), **kw)
+        return r
+
     def test(self) -> dict:
         r = self.client.get(f"{API}/infos/formats", headers=self._headers())
         self._check(r, "API key check")
         if self.username or self.password:
             try:
-                self.login()
+                self.login(fresh=True)           # the button checks the sign-in as it is now, not as remembered
             except SubtitleError as exc:
                 raise SubtitleError(f"The API key works, but the login failed. {exc}")
         if _token["value"]:
-            r = self.client.get(f"{self._base()}/infos/user", headers=self._headers(auth=True))
+            r = self._signed("GET", "/infos/user")
             data = self._check(r).get("data", {})
             return {"user": data.get("username") or self.username, "allowed_downloads": data.get("allowed_downloads"),
                     "remaining": data.get("remaining_downloads")}
@@ -174,9 +200,13 @@ class OpenSubtitles:
             self.login()
         except SubtitleError as exc:   # a bad login shouldn't block downloads: fall back to anonymous
             log.warning("OpenSubtitles login failed, downloading anonymously: %s", exc)
-            _token.update(value=None, base=None)
-        r = self.client.post(f"{self._base()}/download", headers=self._headers(auth=True),
-                             json={"file_id": int(provider_id)})
+            self.forget_login()
+        try:
+            r = self._signed("POST", "/download", json={"file_id": int(provider_id)})
+        except SubtitleError as exc:   # signing in again failed: the same anonymous fallback as above
+            log.warning("OpenSubtitles login failed, downloading anonymously: %s", exc)
+            self.forget_login()
+            r = self.client.post(f"{API}/download", headers=self._headers(), json={"file_id": int(provider_id)})
         data = self._check(r, "download")
         link = data.get("link")
         if not link:

@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import logs
-from .config import DEV_VP9, FFMPEG, TRANSCODE_DIR
+from .config import DEV_VP9, FFMPEG, FFPROBE, TRANSCODE_DIR
 from .db import get_setting, jloads, set_setting
 
 log = logs.get("transcode")
@@ -261,6 +261,8 @@ class Session:
     codec: str = ""                 # what the source is, so a failed GPU attempt can be remembered
     pix_fmt: str = ""
     done: threading.Event = field(default_factory=threading.Event)
+    lead: float = 0.0               # the player begins this far into the stream
+    handed: bool = False            # the first playlist has been given out (first_list)
 
     def produced_segments(self) -> int:
         try:
@@ -323,8 +325,120 @@ def _readrate_supported() -> bool:
 READ_BURST, READ_RATE = 120, 4
 
 
+SEEK_BACK = 3 / 23 + 0.001
+SOUND_BEHIND = 240          # seconds of film
+
+
+def no_index(path: str) -> bool:
+    return path.lower().endswith((".ts", ".m2ts", ".mts"))
+
+
+def seek_to(path: str, key: float) -> float:
+    """What to tell FFmpeg's -ss so that it begins on this very keyframe (1.38.5).
+
+    Where a film has B-frames, FFmpeg goes 3/23 of a second back from what it is told before it looks for a keyframe.
+    Told the keyframe's own time it landed on the one before, up to ten seconds early, and the sound, which is cut to
+    the time asked for, began that much later than the picture. A browser given such a beginning often shows nothing at
+    all. A transport stream has no index to look in: there FFmpeg finds the keyframe from its own time, and a moment
+    later would be the next one.
+    """
+    if key <= 0 or no_index(path):
+        return key
+    return key + SEEK_BACK
+
+
+# ---- the sound, whatever state it is in (1.38.6) --------------------------------------------------------------------
+# A browser makes room for sound only when the first piece of a stream brings some. If that piece has none and a later one
+# does, the film ends there ("Attempting to append to the audio SourceBuffer, but it does not exist"), and if a later one
+# has none, the picture stops. Soundtracks that were added to a film by somebody do all of it: they have holes, they lie far
+# behind their picture in the file, they end before the film does. So the sound is read on its own, beside the picture and
+# not in step with it, and what is missing is made of silence: every piece has sound from its first moment to its last.
+# That is why AAC is made anew as well: what is only copied cannot be filled. (The second reading costs the disk next to
+# nothing: it asks for what was read a moment before.)
+_sound_ends: dict[tuple, float | None] = {}
+SOUND_END_TIME = 3.0        # seconds, all questions together: no film waits longer than this for the answer
+
+
+def sound_end(path: str, index: int, duration: float, origin: float = 0.0) -> float | None:
+    """The last moment with sound in it, when that is well before the film ends; None when it goes on to the end.
+
+    Asked before starting, because the only other way to learn that no more sound will come is to read all of the rest.
+    """
+    if not duration or duration < 120:
+        return None
+    try:
+        key = (path, os.path.getmtime(path), index)
+    except OSError:
+        return None
+    if key in _sound_ends:
+        return _sound_ends[key]
+    behind = 45.0                                   # sound may lie this far behind its picture and still be there
+    last = [-1.0]
+
+    until = time.monotonic() + SOUND_END_TIME
+
+    def heard(t: float, much: str) -> bool:
+        """Is there sound from t on?
+
+        Every stream is asked for, not only the sound: an MKV has an index of its picture and none of its sound, and
+        told to look at the sound alone FFmpeg reads the film from its beginning to find the place. 1.38.6 did, and every
+        film took twenty seconds to start (Vlad, 28 Dec).
+        """
+        left = until - time.monotonic()
+        if left <= 0:
+            raise subprocess.TimeoutExpired("ffprobe", SOUND_END_TIME)
+        out = subprocess.run([FFPROBE, "-v", "error", "-read_intervals", f"{t + origin:.3f}%+{much}",
+                              "-show_entries", "packet=stream_index,pts_time", "-of", "csv=p=0", path],
+                             capture_output=True, timeout=left)
+        got = [float(x) - origin for x in re.findall(rb"^%d,(-?[\d.]+)" % index, out.stdout, re.M)]
+        last[0] = max([last[0], *got])
+        return any(x >= t - behind for x in got)
+
+    end = None
+    try:
+        none = duration - 30
+        # A handful of packets settles it for nearly every film; the whole of the last half minute only when they do not.
+        if not heard(none, "#400") and not heard(none, "60"):
+            lo, back = 0.0, 60.0
+            while none - back > 0:
+                if heard(none - back, "10"):
+                    lo = none - back
+                    break
+                none, back = none - back, back * 2
+            while none - lo > 5:
+                mid = (lo + none) / 2
+                lo, none = (mid, none) if heard(mid, "10") else (lo, mid)
+            heard(max(0.0, lo - 5), "60")
+            end = max(0.0, last[0])
+            log.info("The soundtrack %d of %s ends at %.0f s of %.0f s; the rest is silent", index, os.path.basename(path),
+                     end, duration)
+    except (subprocess.SubprocessError, OSError, ValueError):
+        end = None                                  # not to be had in time: start as if it went on, and do not ask again
+    if len(_sound_ends) > 500:
+        _sound_ends.clear()
+    _sound_ends[key] = end
+    return end
+
+
+def _sound(f: dict, audio: dict, start: float, origin: float) -> tuple[list[str], str, str]:
+    """(the input, what to map, the filter) for a soundtrack without gaps from `start` to the end of the film."""
+    duration = float(f.get("duration") or 0)
+    first = round((start + origin) * 48000)
+    tail = f",apad,atrim=end={duration + origin:.3f}" if duration else ""
+    end = sound_end(f["path"], audio["index"], duration, origin)
+    if end is not None and start >= end - 1:
+        return (["-itsoffset", f"{start + origin:.6f}", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"], "1:a:0",
+                f"atrim=end={duration + origin:.3f}")
+    # In two steps: first_pts counts in the samples that come in, and a soundtrack may have 44,100 of them a second.
+    given = ["-ss", f"{start:.6f}"] if start > 0 else []
+    if end is not None:
+        given += ["-t", f"{end - start - 0.1:.3f}"]          # up to the last sound, which is what tells FFmpeg to stop reading
+    return [*given, "-vn", "-sn", "-dn", "-i", f["path"]], f"1:{audio['index']}", f"aresample=48000,aresample=async=1:first_pts={first}{tail}"
+
+
 def build_command(f: dict, out: Path, start: float, mode: str, quality: str,
-                  audio_index: int | None, burn_sub_index: int | None, gpu: bool = False) -> list[str]:
+                  audio_index: int | None, burn_sub_index: int | None, gpu: bool = False,
+                  origin: float = 0.0) -> list[str]:
     """gpu=True keeps frames in GPU memory end to end (NVDEC -> scale_cuda -> NVENC)."""
     accel = hw["accel"]
     cmd = [FFMPEG, "-hide_banner", "-loglevel", "warning", "-nostdin", "-y"]
@@ -342,14 +456,24 @@ def build_command(f: dict, out: Path, start: float, mode: str, quality: str,
     # starts at, whatever keyframe FFmpeg's seek lands on. That is what keeps subtitles in step.
     cmd += ["-copyts"]
     if start > 0:
-        cmd += ["-ss", f"{start:.6f}"]
+        cmd += ["-ss", f"{seek_to(f['path'], start):.6f}"]
     if _readrate_supported():
         cmd += ["-readrate", str(READ_RATE), "-readrate_initial_burst", str(READ_BURST)]
     cmd += ["-i", f["path"]]
+    audio = next((a for a in f.get("audio", []) if a["index"] == audio_index), None) if audio_index is not None \
+        else (f.get("audio") or [None])[0]
+    sound = _sound(f, audio, start, origin) if audio else None
+    if sound:
+        cmd += sound[0]                 # an input of its own, see _sound
 
     # -- video
     if mode == "remux":
         cmd += ["-map", "0:v:0", "-c:v", "copy"]
+        if f.get("video_codec") == "h264":
+            # The picture's settings (SPS, PPS) in front of every keyframe. FFmpeg puts them only before an IDR frame, and
+            # films made with open groups may have one at the very beginning and never again: a stream begun anywhere else
+            # had a picture no browser could read (1.38.5).
+            cmd += ["-bsf:v", "h264_mp4toannexb,dump_extra=freq=keyframe"]
     else:
         src_h = f.get("height") or 1080
         target = QUALITIES.get(quality)
@@ -411,16 +535,11 @@ def build_command(f: dict, out: Path, start: float, mode: str, quality: str,
         cmd += ["-force_key_frames", f"expr:if(isnan(prev_forced_t),1,gte(t-prev_forced_t,{SEGMENT_SECONDS}))"]
 
     # -- audio
-    audio = next((a for a in f.get("audio", []) if a["index"] == audio_index), None) if audio_index is not None \
-        else (f.get("audio") or [None])[0]
-    if audio:
-        cmd += ["-map", f"0:{audio['index']}"]
-        if DEV_VP9:
-            cmd += ["-c:a", "libopus", "-ac", "2", "-b:a", "128k"]
-        elif audio.get("codec") == "aac" and (audio.get("channels") or 2) <= 2:
-            cmd += ["-c:a", "copy"]
-        else:
-            cmd += ["-c:a", "aac", "-ac", "2", "-b:a", "192k"]
+    if sound:
+        cmd += ["-map", sound[1], "-af", sound[2]]
+        cmd += ["-c:a", "libopus", "-ac", "2", "-b:a", "128k"] if DEV_VP9 else ["-c:a", "aac", "-ac", "2", "-b:a", "192k"]
+    # Left to itself FFmpeg waits ten seconds of film for the sound and then goes on without it (1.38.6).
+    cmd += ["-max_interleave_delta", str(SOUND_BEHIND * 1_000_000)]
     cmd += ["-sn", "-dn", "-max_muxing_queue_size", "4096", "-progress", "pipe:1", "-nostats",
             "-f", "hls", "-hls_time", str(SEGMENT_SECONDS), "-hls_list_size", "0",
             "-hls_playlist_type", "event", "-hls_flags", "independent_segments+temp_file",
@@ -536,7 +655,7 @@ def start_session(*, user: dict, item: dict, f: dict, mode: str, quality: str, s
     out.mkdir(parents=True, exist_ok=True)
     gpu, why_not = (gpu_pipeline_possible(f, burn_sub_index) if mode == "transcode" and not DEV_VP9
                     else (False, ""))
-    cmd = build_command(f, out, start, mode, quality, audio_index, burn_sub_index, gpu=gpu)
+    cmd = build_command(f, out, start, mode, quality, audio_index, burn_sub_index, gpu=gpu, origin=origin)
     if mode == "remux":
         pipeline = "copy"
     elif gpu:
@@ -552,7 +671,7 @@ def start_session(*, user: dict, item: dict, f: dict, mode: str, quality: str, s
     session.codec = f.get("video_codec") or ""
     session.pix_fmt = f.get("pix_fmt") or ""
     if gpu:
-        session.fallback_cmd = build_command(f, out, start, mode, quality, audio_index, burn_sub_index, gpu=False)
+        session.fallback_cmd = build_command(f, out, start, mode, quality, audio_index, burn_sub_index, gpu=False, origin=origin)
     log.info("Starting %s session %s for '%s' at %.0fs (%s%s)", mode, sid, session.title, start,
              PIPELINE_LABELS[pipeline], f"; {why_not}" if why_not and hw["accel"] == "nvenc" else "")
     _launch(session, cmd)
@@ -610,15 +729,49 @@ def _resume(session: Session) -> None:
 def wait_for(session: Session, path: Path, timeout: float = 40) -> bool:
     """Block until FFmpeg has written a file (playlist or segment)."""
     deadline = time.time() + timeout
-    _resume(session)
+    resumed = False
     while time.time() < deadline:
         if path.exists():
             if path.name != "index.m3u8" or re.search(r"\.(ts|m4s)\b", path.read_text(errors="ignore")):
                 return True
+        # Only for something that is not there yet (1.32.2). This used to wake FFmpeg on every request,
+        # and a paused player asks for the playlist every few seconds — so the pause housekeeping puts on
+        # FFmpeg once it is AHEAD_LIMIT segments ahead was lifted again each time, the rest of the film was
+        # converted during the pause, the session ended and was cleared 90 s later, and play had to start
+        # a new conversion from scratch. A segment the viewer reaches still wakes it, through touch().
+        if not resumed:
+            _resume(session)
+            resumed = True
         if not session.alive() and session.done.is_set():   # finished for good (no fallback pending)
             return path.exists()
-        time.sleep(0.15)
+        time.sleep(0.05)
     return False
+
+
+FIRST_LIST_WAIT = 2.5
+
+
+def first_list(session: Session, path: Path) -> None:
+    """Hold the first playlist back for a moment, until it lists enough film to get going with (1.38.6).
+
+    A player looks at a growing list again only after the length of its longest piece. Films with ten seconds between
+    keyframes have ten-second pieces, and one taken up seven seconds into the first of them stood still three seconds
+    later, for as long as it took to look again. It hung on whether FFmpeg had finished the second piece by then, a
+    matter of a tenth of a second either way.
+    """
+    if session.handed:
+        return
+    session.handed = True
+    end = time.time() + (FIRST_LIST_WAIT if session.mode == "remux" else 1.0)     # a converted film has short pieces
+    while time.time() < end and session.alive() and not session.stopped:
+        try:
+            text = path.read_text(errors="ignore")
+        except OSError:
+            return
+        pieces = [float(x) for x in re.findall(r"#EXTINF:([\d.]+)", text)]
+        if "#EXT-X-ENDLIST" in text or (pieces and sum(pieces) >= session.lead + max(8.0, 1.2 * max(pieces))):
+            return
+        time.sleep(0.05)
 
 
 def _housekeeping() -> None:

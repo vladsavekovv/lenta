@@ -4,14 +4,13 @@
 
 <p align="center">
   <b>Your own streaming service at home.</b><br>
-  A free, self-hosted media server and web player for your movies, TV shows, music, audiobooks and photos.
+  A free, self-hosted media server and web player for your movies, TV shows, live TV, music, audiobooks and photos.
   Created with the idea to give us more power, flexibility and privacy than Plex and Jellyfin.
 </p>
 
-https://github.com/user-attachments/assets/ecd20a9b-4fea-4781-9b54-c5688e15229c
-
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-1.26.3-8a5cf6">
+  <img alt="Version" src="https://img.shields.io/badge/version-1.40.1-8a5cf6">
+  <a href="docs/DOCKER.md"><img alt="Docker image" src="https://img.shields.io/badge/Docker-ghcr.io%2Fvladsavekovv%2Flenta-2496ED?logo=docker&logoColor=white"></a>
   <img alt="Ubuntu" src="https://img.shields.io/badge/Ubuntu-24.04%20%7C%2026.04-E95420?logo=ubuntu&logoColor=white">
   <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white">
   <img alt="Android" src="https://img.shields.io/badge/Android-8%2B-3DDC84?logo=android&logoColor=white">
@@ -19,11 +18,17 @@ https://github.com/user-attachments/assets/ecd20a9b-4fea-4781-9b54-c5688e15229c
 </p>
 
 <p align="center">
+  <a href="#-quick-start"><b>Quick start</b></a> ·
+  <a href="docs/DOCKER.md"><b>Docker</b></a> ·
   <a href="docs/INSTALL.md"><b>Install guide</b></a> ·
   <a href="docs/USER-GUIDE.md"><b>User guide</b></a> ·
   <a href="docs/INSTALL.md#troubleshooting"><b>Troubleshooting</b></a> ·
   <a href="docs/INSTALL.md#faq"><b>FAQ</b></a>
 </p>
+
+<p align="center"><img src="docs/images/every-screen.jpg" alt="LENTA on a television, a computer and two phones" width="100%"></p>
+
+<p align="center"><sub>One server in your home. The same library on the television, the computer, the tablet and the phone.</sub></p>
 
 ---
 I wanted a media organizer which gives me more than what Plex and Jellyfin do. This project is and probably is going to be forever work-in-progress.
@@ -40,17 +45,244 @@ No accounts, no subscriptions, no cloud, no tracking. Your media stays on your d
 
 HTTP and HTTPS run side by side out of the box, with LENTA's own certificate or yours ([HTTPS guide](docs/INSTALL.md#https)).
 
-<p align="center">
-<img width="1913" height="986" alt="lenta_https" src="https://github.com/user-attachments/assets/66f32757-1aa3-4a61-b9fc-f378b2a9aad2" />
-</p>
+https://github.com/user-attachments/assets/ecd20a9b-4fea-4781-9b54-c5688e15229c
 
-<p align="center">
-  <img src="docs/images/home-banner.jpg" alt="LENTA home screen with the featured trailer banner" width="100%">
-</p>
+## 🚀 Quick start
 
-<p align="center"><a href="#-screenshots"><b>More screenshots ↓</b></a></p>
+### 🐳 With Docker
 
-## 📸 Screenshots
+On anything with a 64-bit Intel or AMD processor that runs Docker: a NAS, a mini PC, a server, an old laptop.
+
+```bash
+mkdir lenta && cd lenta
+curl -fsSLO https://raw.githubusercontent.com/vladsavekovv/lenta/main/compose.yaml
+# point the two media lines in compose.yaml at your own folders, then:
+docker compose up -d
+```
+
+To update later: `docker compose pull && docker compose up -d`. Graphics card and TV tuner work in the container too:
+[**the container guide**](docs/DOCKER.md) says which lines to uncomment.
+
+### 🐧 Or straight onto Ubuntu
+
+24.04 / 26.04, 64-bit x86, with no container in the way:
+
+```bash
+git clone https://github.com/vladsavekovv/lenta.git
+cd lenta
+sudo ./deploy/install.sh
+```
+
+Same server either way, same FFmpeg, same data folder you can move later.
+
+### Then
+
+1. Let LENTA read your media (Ubuntu install only): `sudo setfacl -R -m u:lenta:rX -m d:u:lenta:rX /path/to/media`
+2. Open `http://<server-address>:8484` and create the administrator account.
+3. Paste a free [TMDB API key](https://www.themoviedb.org/settings/api) in **Settings › Metadata › TMDB and language**.
+4. Add your libraries in **Settings › Libraries › Manage libraries**.
+
+**👉 New to this? Follow the [step-by-step install guide](docs/INSTALL.md).** It covers requirements,
+permissions, NAS shares, graphics cards, phones, remote access, updates, backups and troubleshooting.
+
+## 🆕 What's new
+
+The big things since 1.9, up to **1.40**. Every version is in the [changelog](CHANGELOG.md).
+
+### 📺 Live TV you can go back in
+
+<p align="center"><img src="docs/images/livetv-back.jpg" alt="A channel watched from the beginning of the programme" width="100%"></p>
+
+**Missed the beginning? Start the programme again.** A channel from an internet provider that keeps its past can be watched from
+any moment of the last 24 hours. Press *From the beginning*, jump back ten seconds, pause for as long as you like, and *Back to
+live* when you want to. The guide goes back too: press something that was on this morning, and it plays.
+
+<table>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/images/livetv-page.jpg" alt="The Live TV page"><br><b>A channel list from your internet provider.</b> Paste the M3U address and the channels are there, with logos, guide and categories, each once and in its best quality. The small clock marks the ones you can go back in.</td>
+    <td width="50%" valign="top"><img src="docs/images/livetv-guide-now.jpg" alt="The guide"><br><b>A guide for everything.</b> From the provider, or read from the broadcast when you use a USB tuner. A size for the sofa, and one for the desk.</td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/images/livetv-past.jpg" alt="A past programme in the guide"><br><b>Yesterday evening is still there.</b> Go <i>Earlier</i>, press a programme and choose <i>From the beginning</i>.</td>
+    <td width="50%" valign="top"><img src="docs/images/tv-back.jpg" alt="The same on a television"><br><b>With the remote as well.</b> ◀ and ▶ go back and forward, ▼ goes to the buttons.</td>
+  </tr>
+</table>
+
+**Only your server speaks to the provider.** Your televisions, phones and computers get everything from LENTA: the channels, the logos
+and the guide. The provider sees one player, however many are watching. ([How it works](docs/USER-GUIDE.md#live-tv-from-the-internet))
+
+### 🎄 Home with a theme
+
+<p align="center"><img src="docs/images/themed-holiday.jpg" alt="The Holiday Wonderland section on Home" width="100%"></p>
+
+**Wide sections with a background of their own.** Christmas, Halloween, Easter, Valentine's Day and New Year are ready, and come and go
+by themselves. Or make your own from plain words ("80s action", "boxing"), your own titles, your own order and your own picture.
+
+<table>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/images/themed-own.jpg" alt="A section made by hand"><br><b>Your own journey.</b> Any picture, any words, any titles. LENTA fits the picture to every screen.</td>
+    <td width="50%" valign="top"><img src="docs/images/themed-editor.jpg" alt="The editor"><br><b>You see it as you make it.</b> LENTA finds what fits; you take out, add and drag into order.</td>
+  </tr>
+</table>
+
+### 🔎 A search that understands you
+
+<p align="center"><img src="docs/images/search.jpg" alt="Searching for 80s horror" width="100%"></p>
+
+"80s horror", "nolan space", "hanks war": words in any order, matched with titles, people, genres, years, topics and
+descriptions. A misspelled word is put right. The search runs on your server and asks nobody.
+
+### 🍿 Out Now and Coming soon
+
+<table>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/images/out-now.jpg" alt="Out Now"><br><b>What has just come out that you do not have.</b> The films and series of the last month, without the ones on your server.</td>
+    <td width="50%" valign="top"><img src="docs/images/coming-soon.jpg" alt="Coming soon"><br><b>What people are waiting for.</b> The coming year, most anticipated first. Put a title on My list and its date stays current.</td>
+  </tr>
+</table>
+
+### 📊 Activity
+
+<p align="center"><img src="docs/images/activity.jpg" alt="The Activity page" width="100%"></p>
+
+**Who is watching now, what was watched most, on which screen, and how well it played.** Hours by day and by time of the week, a page
+for every user, and what the server had to convert and why. Everybody sees their own; only the administrator sees all. It stays in
+your database and goes nowhere.
+
+### 📱 On the phone
+
+<p align="center"><img src="docs/images/phones.jpg" alt="Four phone screens" width="100%"></p>
+
+### 🖥️ On the television
+
+<table>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/images/tv-library.jpg" alt="A library on a television"><br><b>You are never lost.</b> Back returns to the very film you came from, however far you had walked, and a library is as quick at its end as at its start.</td>
+    <td width="50%" valign="top"><img src="docs/images/audio-choice.jpg" alt="Choosing the soundtrack"><br><b>Choose the soundtrack before you press Play.</b> Video and Audio say what a film is made of, and LENTA remembers your choice for that film or series.</td>
+  </tr>
+</table>
+
+### And also
+
+| | |
+|---|---|
+| 💬 **Subtitles from a file** | Send a .srt, or the .zip, .rar or .7z you downloaded. The language is read from the name, and old Cyrillic encodings arrive readable. |
+| 🤖 **Voice assistants and automations** | A key for each program, with only the rights you tick. Find, play, pause and move a film between screens, with a live event stream and a [machine-readable contract](server/lenta/contract/assistant.json). |
+| 🎭 **Genre tiles** | A row of genres on top of a library, wearing the artwork of its best film. |
+| 🎬 **Films that go on where you left them** | Whatever the file is like: a soundtrack added later, one that ends early, or a stream no browser can begin in the middle of. |
+| 🔁 **Survives a restart of the NAS** | LENTA says that the storage is away, and goes on by itself when it is back. |
+| 📦 **Your Plex history** | An importer, run from the command line, for what you have watched and where you stopped ([changelog](CHANGELOG.md), 1.22.0). |
+| 🔐 **A security review** | Sessions that end when you sign out, limits on wrong passwords, and a guard on everything the server fetches. |
+
+<details>
+<summary><b>Older news: 1.8 and 1.9</b></summary>
+
+### What was new in 1.9
+
+- 🍿 **What the streaming services you pay for are showing**, as a row on Home for each one — in your
+  country, not globally. A title opens the service in a new tab; nothing plays in LENTA and nothing is
+  downloaded. Anything already on your server is left out, so you are never sent out for a film you own.
+  It needs no new key: it works through the TMDB key you already have.
+  (*Settings › Streaming services*. Availability data from JustWatch.)
+
+### What was new in 1.8
+
+Everything since 1.2 has gone into two things: **live television**, and **watching on a TV**.
+
+**Live TV — it plays now.** 1.4 could find a USB tuner and scan it; since 1.6 you can watch what it finds.
+- 📺 **Channels play.** LENTA tunes a free input, picks that one programme off the multiplex and sends it
+  to the same player everything else uses. A channel already in H.264 and AAC is passed through untouched;
+  only the ones that need it are converted, on the graphics card when there is one.
+- 📅 **A programme guide**, read from the broadcast itself — no internet service and no subscription. What
+  is on now and next appears under every channel, and the **Guide** page shows the grid. The multiplexes
+  nobody is watching fill themselves in between viewings, and a viewer always outranks that sweep.
+- ⚡ **Channels stay ready.** Going back to a channel you were just watching is instant: up to five are kept
+  warm for half an hour each, and starting a new one never disturbs the one already playing. Channel ▲ and
+  ▼ on a TV remote change channel.
+- 🖼️ **Every channel has artwork**, matched by name against the station's own logo, with a monogram for
+  whatever is left over — and your country decides which version of a channel you get.
+- 🔢 Channel numbers are the ones the network asks for, a channel carried on two frequencies is listed
+  once, and scrambled channels arrive hidden.
+- 🏠 **Put your own channels on Home**, as a row of their own alongside your films.
+
+**Watching on a television.**
+- 📱 A **Samsung TV app**, installed from your own server, for every Samsung set from **2017 onwards** —
+  sets before 2023 get the whole client rewritten for their older engine. See the
+  [Samsung TV guide](docs/SAMSUNG-TV.md).
+- 🎛️ Remote-control navigation throughout: arrows, OK, Back, the play keys and the channel keys.
+- 🖥️ A client built for what a television can actually paint, so the picture gets the machine rather than
+  the decoration.
+
+**Also since 1.2**
+- 🎨 An **HBO Max** theme, and *Redline* renamed to **Netflix**.
+- 🎧 An **Audiobooks** library type, with chapters, series, narrators and covers.
+- 🖥️ **One Plex-style player bar** for films, episodes, music and audiobooks, with *Playback settings*.
+- 🔐 **HTTPS** next to HTTP, set up entirely from *Settings › Network* (screenshot above).
+- ⚙️ **One Settings page** with a sidebar, every page rearrangeable.
+- Plus a great many smaller fixes; see the [changelog](CHANGELOG.md).
+
+</details>
+
+## ✨ Features
+
+**Watching**
+- 🎬 Netflix-style home with a featured banner and rows: *Continue watching*, *Next up*, *Recently added*, *My list*
+- 🎞️ Banner trailers for the titles **you** pick: tick *Show the trailer in the Home banner* in a title's Edit dialog
+  ([how](docs/USER-GUIDE.md#trailers-in-the-home-banner-tick-them-per-title); none are ticked at first)
+- ▶️ Hover previews that play the trailer and carry on to the exact frame on the title page
+- 🖥️ A Plex-style player: one player bar for films, episodes, music and audiobooks, with a preview picture on the time bar,
+  *Playback settings* (quality, speed, audio, subtitles and their colour, size, position and timing, auto play) and a *Play queue*
+- 🔽 Minimise any video into the player bar and keep browsing; the page's trailers play muted meanwhile
+- 🎵 Music with repeat, shuffle and a play queue; photo albums with a swipeable viewer
+- 🌐 **Live TV from an internet provider**: an M3U or Xtream list in the same channel list, each channel once and in its best
+  quality, **going back up to 24 hours** where the provider keeps it, and only the server known to the provider
+- 🎄 **Themed sections** on Home, a **search** that takes plain words, **Out Now** and **Coming soon**, and genre tiles
+- 📡 **Live TV**: USB tuners found and scanned by themselves (DVB-T/T2 and DVB-C, with the provider and
+  its channel numbers read from the broadcast), channels that play in the same player as everything else,
+  a **programme guide read from the broadcast**, station logos, channels kept warm so going back to one is
+  instant, and m3u and Xtream playlists in the same channel list
+- 🎧 Audiobooks: books found in any folder layout, chapters, speed, ±15/30 s, your place kept across devices,
+  covers and descriptions from Google Books and Open Library (no key needed)
+- 🎨 Seven dark themes, two of them modelled on services you know — a **Netflix** one and an **HBO Max** one,
+  both with the menu as a bar along the top — plus poster or landscape artwork, grid, detail and table views
+- 🍿 **Streaming services**: a Home row of what Netflix, Max, Disney+ and the rest are showing where you
+  live, with anything you already own left out; a title opens that service in a new tab
+- ⚙️ One Settings page with a sidebar (yours and the server's), every page rearrangeable
+
+**Your library, done for you**
+- 🔍 Understands real-world file names, release names, collection folders and the Plex/Jellyfin layout
+- 🖼️ Artwork from your own files, embedded covers, TMDB, Fanart.tv, OMDb and AniList, in the order you choose
+- ⭐ TMDB and IMDb ratings, plus Rotten Tomatoes and Metacritic with an OMDb key
+- 📖 About panel: director, writers, music, budget, box office, Wikipedia summary, other films in the collection
+- 🎞️ Trailers from your own files, Apple TV, KinoCheck's official picks or YouTube, and theme music
+- 💬 Subtitles: embedded, next to the file, from a file or archive you send, or downloaded from OpenSubtitles automatically
+- ✏️ Edit any title by hand; locked fields survive every refresh
+
+**Streaming that just works**
+- ⚡ Direct play when the device can, light repackaging when it nearly can, full conversion when it must
+- 🚀 Hardware conversion on NVIDIA (NVENC), Intel Quick Sync and AMD/Intel VA-API, with HDR tone mapping
+- 📱 Phone and tablet layouts, an installable web app, a small **Android app (APK)** — full-screen video sideways,
+  picture-in-picture when you press Home, music and audiobooks with the screen off — and a **Samsung TV app**
+  with remote-control navigation
+- 🔐 HTTP and HTTPS side by side, switched and set up from the web page: LENTA's own certificate (renewed by itself)
+  or yours (upload PEM/PFX, or point at Let's Encrypt files on the server)
+- 👨‍👩‍👧 Several users, each with their own watch history, *My list* and library access, and **Activity**: what was watched, where and how well
+- 🤖 Keys for voice assistants and automations, each with only the rights you give it
+
+**Easy to run**
+- 🐳 A ready Docker image, or one command to install on Ubuntu and one to update
+- 🔒 Runs as its own unprivileged account; your media is only ever read
+- 🧰 **Never installs or touches graphics drivers**: it uses the ones you have
+- 📂 You choose where its data lives, and can move it later with one command
+
+## 📸 More pictures
+
+<p align="center"><img src="docs/images/home-2026.jpg" alt="The Home screen" width="100%"></p>
+
+<p align="center"><img src="docs/images/home-banner.jpg" alt="LENTA home screen with the featured trailer banner" width="100%"></p>
+
+<details>
+<summary><b>Live TV, the player, Settings and the rest</b></summary>
 
 ### Live TV
 
@@ -94,132 +326,15 @@ HTTP and HTTPS run side by side out of the box, with LENTA's own certificate or 
   </tr>
 </table>
 
-<sub>Film posters, artwork and stills in these screenshots belong to their respective owners and are shown only
-to illustrate how LENTA displays your own library. They are not part of LENTA and not covered by its license.</sub>
+<p align="center">
+<img width="1913" height="986" alt="lenta_https" src="https://github.com/user-attachments/assets/66f32757-1aa3-4a61-b9fc-f378b2a9aad2" />
+</p>
 
-## 🆕 What's new in 1.9
+</details>
 
-- 🍿 **What the streaming services you pay for are showing**, as a row on Home for each one — in your
-  country, not globally. A title opens the service in a new tab; nothing plays in LENTA and nothing is
-  downloaded. Anything already on your server is left out, so you are never sent out for a film you own.
-  It needs no new key: it works through the TMDB key you already have.
-  (*Settings › Streaming services*. Availability data from JustWatch.)
-
-## 🆕 What's new in 1.8
-
-Everything since 1.2 has gone into two things: **live television**, and **watching on a TV**.
-
-**Live TV — it plays now.** 1.4 could find a USB tuner and scan it; since 1.6 you can watch what it finds.
-- 📺 **Channels play.** LENTA tunes a free input, picks that one programme off the multiplex and sends it
-  to the same player everything else uses. A channel already in H.264 and AAC is passed through untouched;
-  only the ones that need it are converted, on the graphics card when there is one.
-- 📅 **A programme guide**, read from the broadcast itself — no internet service and no subscription. What
-  is on now and next appears under every channel, and the **Guide** page shows the grid. The multiplexes
-  nobody is watching fill themselves in between viewings, and a viewer always outranks that sweep.
-- ⚡ **Channels stay ready.** Going back to a channel you were just watching is instant: up to five are kept
-  warm for half an hour each, and starting a new one never disturbs the one already playing. Channel ▲ and
-  ▼ on a TV remote change channel.
-- 🖼️ **Every channel has artwork**, matched by name against the station's own logo, with a monogram for
-  whatever is left over — and your country decides which version of a channel you get.
-- 🔢 Channel numbers are the ones the network asks for, a channel carried on two frequencies is listed
-  once, and scrambled channels arrive hidden.
-- 🏠 **Put your own channels on Home**, as a row of their own alongside your films.
-
-**Watching on a television.**
-- 📱 A **Samsung TV app**, installed from your own server, for every Samsung set from **2017 onwards** —
-  sets before 2023 get the whole client rewritten for their older engine. See the
-  [Samsung TV guide](docs/SAMSUNG-TV.md).
-- 🎛️ Remote-control navigation throughout: arrows, OK, Back, the play keys and the channel keys.
-- 🖥️ A client built for what a television can actually paint, so the picture gets the machine rather than
-  the decoration.
-
-**Also since 1.2**
-- 🎨 An **HBO Max** theme, and *Redline* renamed to **Netflix**.
-- 🎧 An **Audiobooks** library type, with chapters, series, narrators and covers.
-- 🖥️ **One Plex-style player bar** for films, episodes, music and audiobooks, with *Playback settings*.
-- 🔐 **HTTPS** next to HTTP, set up entirely from *Settings › Network* (screenshot above).
-- ⚙️ **One Settings page** with a sidebar, every page rearrangeable.
-- Plus a great many smaller fixes; see the [changelog](CHANGELOG.md).
-
-## ✨ Features
-
-**Watching**
-- 🎬 Netflix-style home with a featured banner and rows: *Continue watching*, *Next up*, *Recently added*, *My list*
-- 🎞️ Banner trailers for the titles **you** pick: tick *Show the trailer in the Home banner* in a title's Edit dialog
-  ([how](docs/USER-GUIDE.md#trailers-in-the-home-banner-tick-them-per-title); none are ticked at first)
-- ▶️ Hover previews that play the trailer and carry on to the exact frame on the title page
-- 🖥️ A Plex-style player: one player bar for films, episodes, music and audiobooks, with a preview picture on the time bar,
-  *Playback settings* (quality, speed, audio, subtitles and their colour, size, position and timing, auto play) and a *Play queue*
-- 🔽 Minimise any video into the player bar and keep browsing; the page's trailers play muted meanwhile
-- 🎵 Music with repeat, shuffle and a play queue; photo albums with a swipeable viewer
-- 📡 **Live TV**: USB tuners found and scanned by themselves (DVB-T/T2 and DVB-C, with the provider and
-  its channel numbers read from the broadcast), channels that play in the same player as everything else,
-  a **programme guide read from the broadcast**, station logos, channels kept warm so going back to one is
-  instant, and m3u and Xtream playlists in the same channel list
-- 🎧 Audiobooks: books found in any folder layout, chapters, speed, ±15/30 s, your place kept across devices,
-  covers and descriptions from Google Books and Open Library (no key needed)
-- 🎨 Seven dark themes, two of them modelled on services you know — a **Netflix** one and an **HBO Max** one,
-  both with the menu as a bar along the top — plus poster or landscape artwork, grid, detail and table views
-- 🍿 **Streaming services**: a Home row of what Netflix, Max, Disney+ and the rest are showing where you
-  live, with anything you already own left out; a title opens that service in a new tab
-- ⚙️ One Settings page with a sidebar (yours and the server's), every page rearrangeable
-
-**Your library, done for you**
-- 🔍 Understands real-world file names, release names, collection folders and the Plex/Jellyfin layout
-- 🖼️ Artwork from your own files, embedded covers, TMDB, Fanart.tv, OMDb and AniList, in the order you choose
-- ⭐ TMDB and IMDb ratings, plus Rotten Tomatoes and Metacritic with an OMDb key
-- 📖 About panel: director, writers, music, budget, box office, Wikipedia summary, other films in the collection
-- 🎞️ Trailers from your own files, Apple TV, KinoCheck's official picks or YouTube, and theme music
-- 💬 Subtitles: embedded, next to the file, or downloaded from OpenSubtitles automatically
-- ✏️ Edit any title by hand; locked fields survive every refresh
-
-**Streaming that just works**
-- ⚡ Direct play when the device can, light repackaging when it nearly can, full conversion when it must
-- 🚀 Hardware conversion on NVIDIA (NVENC), Intel Quick Sync and AMD/Intel VA-API, with HDR tone mapping
-- 📱 Phone and tablet layouts, an installable web app, a small **Android app (APK)** — full-screen video sideways,
-  picture-in-picture when you press Home, music and audiobooks with the screen off — and a **Samsung TV app**
-  with remote-control navigation
-- 🔐 HTTP and HTTPS side by side, switched and set up from the web page: LENTA's own certificate (renewed by itself)
-  or yours (upload PEM/PFX, or point at Let's Encrypt files on the server)
-- 👨‍👩‍👧 Several users, each with their own watch history, *My list* and library access
-
-**Easy to run**
-- 🐧 One command to install on Ubuntu, one command to update
-- 🔒 Runs as its own unprivileged account; your media is only ever read
-- 🧰 **Never installs or touches graphics drivers**: it uses the ones you have
-- 📂 You choose where its data lives, and can move it later with one command
-
-## 🚀 Quick start
-
-**With Docker**, on anything that runs it — a NAS, a mini PC, a Raspberry Pi 5, an old laptop:
-
-```bash
-mkdir lenta && cd lenta
-curl -fsSLO https://raw.githubusercontent.com/vladsavekovv/lenta/main/compose.yaml
-# point the two media lines in compose.yaml at your own folders, then:
-docker compose up -d
-```
-
-**Or straight onto Ubuntu** 24.04 / 26.04 (64-bit x86), with no container in the way:
-
-```bash
-git clone https://github.com/vladsavekovv/lenta.git
-cd lenta
-sudo ./deploy/install.sh
-```
-
-Same server either way, same FFmpeg, same data folder you can move later. Graphics card and TV tuner
-work in both: [**the container guide**](docs/DOCKER.md) says which lines to uncomment.
-
-Then:
-
-1. Let LENTA read your media: `sudo setfacl -R -m u:lenta:rX -m d:u:lenta:rX /path/to/media`
-2. Open `http://<server-address>:8484` and create the administrator account.
-3. Paste a free [TMDB API key](https://www.themoviedb.org/settings/api) in **Settings › Metadata › TMDB and language**.
-4. Add your libraries in **Settings › Libraries › Manage libraries**.
-
-**👉 New to this? Follow the [step-by-step install guide](docs/INSTALL.md).** It covers requirements,
-permissions, NAS shares, graphics cards, phones, remote access, updates, backups and troubleshooting.
+<sub>Film posters, artwork, channel logos and stills in these screenshots belong to their respective owners and are shown only
+to illustrate how LENTA displays your own library. They are not part of LENTA and not covered by its license. The pictures of
+the television, the phones, the editor and Activity show a library invented for them.</sub>
 
 ## 📚 Documentation
 

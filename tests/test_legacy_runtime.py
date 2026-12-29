@@ -236,7 +236,9 @@ with sync_playwright() as pw:
     page.wait_for_timeout(800)
     opened = False
     if page.evaluate("!!document.querySelector('#account-btn')"):
-        page.click("#account-btn")
+        page.evaluate("document.querySelector('#account-btn').focus()")      # as the remote does it: the menu is on the left
+        page.wait_for_timeout(300)
+        page.keyboard.press("Enter")
         page.wait_for_timeout(500)
         opened = page.evaluate("!!document.querySelector('.menu, .sheet-back')")
     check("the account menu opens", opened)

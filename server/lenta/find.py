@@ -26,7 +26,7 @@ from difflib import SequenceMatcher
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from . import auth
+from . import activity, auth
 from .db import db, jloads
 from .serialize import UNWATCHED_SHOW, cards
 
@@ -115,11 +115,73 @@ def score_name(query: list[str], name: list[str]) -> float:
     return 50 + 45 * (len(query) / len(name))
 
 
+# ---------------------------------------------------------------- names said in Bulgarian sounds (1.26.10)
+# Vlad says English titles the way they sound: „Биг Бенг Теори" for The Big Bang Theory. Written in
+# Latin letters that is "big beng teori", and neither "beng" nor "teori" is close enough to pass as the
+# real word. So when the words were Cyrillic and nothing matched, both sides are turned into a rough
+# sound key — Bulgarian into Latin, the sounds the two languages swap folded together, vowels after the
+# first letter dropped — and compared again. Keys are compared EXACTLY, never by likeness: likeness on
+# keys this short made „Гладиатор" The Godfather.
+CYRILLIC = re.compile(r"[а-яё]")
+BG_LATIN = dict(zip("абвгдежзийклмнопрстуфхцчшщъьюяё",
+                    ["a", "b", "v", "g", "d", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p", "r",
+                     "s", "t", "u", "f", "h", "ts", "ch", "sh", "sht", "a", "", "yu", "ya", "yo"]))
+# English small words as they are said in Bulgarian — "Гейм ъф Тронс", "Хаус ъф дъ Драгън".
+SOUND_FILLER = {"дъ", "зъ", "ъф", "оф", "ъв", "енд", "ен"}
+SOUND_FOLDS = (("tion", "Sn"), ("sion", "Sn"), ("ght", "t"), ("gh", ""), ("ce", "se"), ("ci", "si"),
+               ("dzh", "j"), ("dj", "j"), ("tch", "C"), ("ch", "C"), ("sh", "S"), ("zh", "Z"),
+               ("th", "t"), ("ph", "f"), ("ck", "k"), ("qu", "kv"), ("q", "k"), ("c", "k"), ("x", "ks"),
+               ("w", "u"), ("y", "i"), ("g", "j"), ("d", "t"))
+# Why each fold: "-tion" is said "-шън" (Фикшън); "gh" is silent (Файт); "c" before e/i is "с" (Инсепшън);
+# "дж"/"g" — Странджър = Stranger; "th" is said "т" (Теори) or "д" (Годфадър), so th → t
+# and d → t; "ч" = "tch"/"ch" (Уичър = Witcher); "w" is said "у"; "c" is "к" before anything but "h".
+
+
+def sound_key(word: str) -> str:
+    if word.isdigit():
+        return word
+    w = "".join(BG_LATIN.get(ch, ch) for ch in word)
+    for a, b in SOUND_FOLDS:
+        w = w.replace(a, b)
+    w = re.sub(r"(.)\1+", r"\1", w)
+    # A first vowel is kept only as "a vowel was here": Alien is said „Ейлиън", Avatar „Аватар".
+    return (("_" if w[0] in "aeiou" else w[0]) + re.sub(r"[aeiou]", "", w[1:])) if w else w
+
+
+def sound_tokens(text: str, spoken: bool = False) -> list[str]:
+    words = [w for w in tokens(text) if not (spoken and (w in SOUND_FILLER or w in SOUND_NAME_FILLER))]
+    keys = [sound_key(w) for w in words]
+    # A one-letter word ("и", "а") carries no sound worth matching on; said, it is skipped, not required.
+    return [k for k in keys if k and (len(k) > 1 or k.isdigit() or not spoken)]
+
+
+# English small words, dropped from a title's sound keys as SOUND_FILLER drops them from what was said,
+# so "Game of Thrones" and „Гейм ъф Тронс" are the same two keys.
+SOUND_NAME_FILLER = {"of", "and", "a", "an", "the", "to", "in", "on"}
+
+
+def score_sound(query: list[str], name: list[str]) -> float:
+    """1.26.11: the WHOLE name must sound the same — every key said and nothing else, in any order.
+
+    1.26.10 let the spoken keys sit anywhere inside a longer name, as score_name does for written words.
+    Sound keys are too short for that: „тенес и уиски" (the song Tennessee Whiskey) is two keys of two
+    and three letters, and among a film's eighty translated titles some name held both — Dirty Dancing
+    started on Vlad's television (17 Nov)."""
+    if not query or not name:
+        return 0
+    return 95 if sorted(query) == sorted(name) else 0
+
+
 # ---------------------------------------------------------------- the library
 
 KINDS = {"film": ("movie",), "movie": ("movie",), "show": ("show",), "any": ("movie", "show"),
          "photos": ("photoalbum",)}
 # "channel" is answered from the live TV channels, not from items (see _find_channel).
+
+
+# When a show was last added to: its newest episode (same expression as api_library.SHOW_LATEST).
+ADDED_SHOW = ("COALESCE((SELECT MAX(e.added_at) FROM items se JOIN items e ON e.parent_id = se.id "
+              "WHERE se.parent_id = i.id), i.added_at)")
 
 
 def _rows(user: dict, kinds: tuple, genre: str | None, unwatched: bool, exclude: set[int],
@@ -135,6 +197,11 @@ def _rows(user: dict, kinds: tuple, genre: str | None, unwatched: bool, exclude:
     if "year_to" in flt:
         clause.append("i.year IS NOT NULL AND i.year <= :year_to")
         params["year_to"] = flt["year_to"]
+    if "added_days" in flt:
+        # 1.26.4 — added to LENTA in the last N days. A show counts from its newest episode, the same
+        # date the library page sorts "Recently added" by, so the count and the page agree.
+        clause.append(f"(CASE WHEN i.kind = 'show' THEN {ADDED_SHOW} ELSE i.added_at END) >= :added_since")
+        params["added_since"] = time.time() - flt["added_days"] * 86400
     if flt.get("no_genre"):
         marks = ",".join(f":ng{n}" for n in range(len(flt["no_genre"])))
         clause.append(f"NOT EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(i.genres) THEN i.genres ELSE '[]' END) g "
@@ -178,6 +245,35 @@ def _rows(user: dict, kinds: tuple, genre: str | None, unwatched: bool, exclude:
     return rows
 
 
+def _own_names(row: dict) -> list[list[str]]:
+    """The film's own names: its title, its original title and what its file was called — not the
+    translations, which are other countries' names for it."""
+    extra = jloads(row.get("extra"), {})
+    names = [row.get("title"), row.get("original_title"), extra.get("parsed_title")]
+    names += [n[0] for n in extra.get("parsed_alt", []) if n and n[0]]
+    seen, out = set(), []
+    for n in names:
+        t = tokens(n or "")
+        if t and tuple(t) not in seen:
+            seen.add(tuple(t))
+            out.append(t)
+    return out
+
+
+def _aka_names(row: dict) -> list[list[str]]:
+    """The translations — used only when no film matched by its own names (1.26.11). "Terminator 2"
+    tied Terminator 2: Judgment Day with Class of 1999 II through a name the second has in another
+    language (17 Nov). A film found only by its translation („Хищникът") still matches as before."""
+    own = {tuple(t) for t in _own_names(row)}
+    seen, out = set(), []
+    for n in jloads(row.get("extra"), {}).get("aka") or []:
+        t = tokens(n or "")
+        if t and tuple(t) not in own and tuple(t) not in seen:
+            seen.add(tuple(t))
+            out.append(t)
+    return out
+
+
 def _names(row: dict) -> list[list[str]]:
     extra = jloads(row.get("extra"), {})
     names = [row.get("title"), row.get("original_title"), extra.get("parsed_title")]
@@ -189,6 +285,18 @@ def _names(row: dict) -> list[list[str]]:
         if t and tuple(t) not in seen:
             seen.add(tuple(t))
             out.append(t)
+    return out
+
+
+def _sound_names(row: dict) -> list[list[str]]:
+    """Sound keys of the film's own names only (1.26.11) — see score_sound for why not the translations."""
+    seen, out = set(), []
+    for n in _own_names(row):
+        k = [sound_key(w) for w in n if w not in SOUND_NAME_FILLER]
+        k = [x for x in k if x]
+        if k and tuple(k) not in seen:
+            seen.add(tuple(k))
+            out.append(k)
     return out
 
 
@@ -271,24 +379,31 @@ def find(q: str = Query("", max_length=200), kind: str = "any", season: int | No
          unwatched: bool = False, random_pick: bool = Query(False, alias="random"), exclude: str = "",
          year_from: int | None = Query(None, ge=1870, le=2100), year_to: int | None = Query(None, ge=1870, le=2100),
          no_genre: str = Query("", max_length=600), library: str = Query("", max_length=600),
-         no_library: str = Query("", max_length=600), user: dict = Depends(auth.current_user)):
+         no_library: str = Query("", max_length=600), added_days: int | None = Query(None, ge=1, le=36500),
+         user: dict = Depends(auth.current_user)):
     """Words → the one thing to play, or the few it could be. Ids, counts and flags only — unless the
     caller is an assistant key with the `titles` scope (1.26.0), which gets each id's title and year too.
 
     1.26.3 narrows it further, for "any film from the 1980s, not boxing or animation" (Jarvis, 11 Nov):
-    `year_from`/`year_to`, `no_genre`, `library` and `no_library`. With none of them, nothing changes."""
+    `year_from`/`year_to`, `no_genre`, `library` and `no_library`. 1.26.4 adds `added_days` ("added in
+    the last month"). With none of them, nothing changes."""
+    began = time.time()
     if kind == "channel":
         out = _find_channel(q, user)
     else:
         if kind not in KINDS:
             raise HTTPException(400, "kind is film, show, any, photos or channel")
-        flt = _filters(user, year_from, year_to, no_genre, library, no_library)
+        flt = _filters(user, year_from, year_to, no_genre, library, no_library, added_days)
         out = {**_find(q, KINDS[kind], season, episode, genre, unwatched, random_pick, exclude, user, flt),
                "channel_id": None}
+    if user.get("key"):                    # what an assistant was asked for, and whether LENTA had it (1.38.0)
+        found = out.get("matches") or 0
+        activity.tell("did", user_id=user["id"], key=user["key"], what="find", ok=bool(found), reason="several" if out.get("ambiguous") else None if found else "nothing",
+                      detail=q or "something to watch", item_id=out.get("item_id"), channel_id=out.get("channel_id"), device=kind, ms=int((time.time() - began) * 1000))
     return _with_titles(out, user)
 
 
-def _filters(user, year_from, year_to, no_genre, library, no_library) -> dict:
+def _filters(user, year_from, year_to, no_genre, library, no_library, added_days=None) -> dict:
     """The 1.26.3 filters, checked. Anything wrong is refused with what was wrong — never dropped
     quietly, because an assistant would then say it had left something out that it had not."""
     flt: dict = {}
@@ -298,6 +413,8 @@ def _filters(user, year_from, year_to, no_genre, library, no_library) -> dict:
         flt["year_from"] = year_from
     if year_to is not None:
         flt["year_to"] = year_to
+    if added_days is not None:
+        flt["added_days"] = added_days
     names = [n.strip() for n in no_genre.split(",") if n.strip()]
     if len(names) > 10:
         raise HTTPException(400, "no_genre takes at most 10 genres")
@@ -360,9 +477,9 @@ def _with_titles(out: dict, user: dict) -> dict:
 
 def _find_channel(q: str, user: dict) -> dict:
     """"Put Nova on": a live channel by its name (or its number), for an account that may watch TV."""
-    from . import livetv
+    from . import livetv, tvfind
     none = {"item_id": None, "kind": "channel", "show_id": None, "action": None, "channel_id": None,
-            "matches": 0, "ambiguous": False, "candidate_ids": []}
+            "matches": 0, "ambiguous": False, "candidate_ids": [], "by_sound": False}
     try:
         auth.live_tv_viewer(user)
     except HTTPException:
@@ -371,7 +488,8 @@ def _find_channel(q: str, user: dict) -> dict:
     if not query:
         return none
     scored = []
-    for c in livetv.channels(include_hidden=False):
+    rows = livetv.channels(include_hidden=False)
+    for c in rows:
         name = tokens(c.get("name") or "")
         s = score_name(query, name)
         if s and name[:len(query)] == query:
@@ -380,14 +498,24 @@ def _find_channel(q: str, user: dict) -> dict:
             s = 90
         if s:
             scored.append((s, c.get("number") or 99999, c["id"]))
+    taught = activity.meant(user, " ".join(query), "channel_id")
+    if taught and any(c["id"] == taught for c in rows):
+        return {**none, "action": "open", "channel_id": taught, "matches": 1}
+    # 1.37.0: found nothing, or could not choose — then by how the name sounds. What was found for certain stands.
     if not scored:
-        return none
+        one, some = tvfind.by_sound(q, rows)
+        if one:
+            return {**none, "action": "open", "channel_id": one, "matches": 1, "by_sound": True}
+        return {**none, "matches": len(some), "ambiguous": bool(some), "candidate_ids": some, "by_sound": bool(some)}
     scored.sort(key=lambda x: (-x[0], x[1], x[2]))       # best first, then by channel number
     top = scored[0][0]
     tier = [c for s, _, c in scored if s >= top - 5]
     exact = [c for s, _, c in scored if s == 100]
     if len(tier) == 1 or len(exact) == 1:                 # "Nova" is Nova, even with "Nova Sport" there
         return {**none, "action": "open", "channel_id": (exact or tier)[0], "matches": len(scored)}
+    one, _ = tvfind.by_sound(q, rows)
+    if one:
+        return {**none, "action": "open", "channel_id": one, "matches": len(scored), "by_sound": True}
     return {**none, "matches": len(scored), "ambiguous": True, "candidate_ids": tier[:20]}
 
 
@@ -398,10 +526,13 @@ def _find(q, kinds, season, episode, genre, unwatched, random_pick, exclude, use
     original = any(w in ORIGINAL for w in words)
     query = [t for t in tokens(" ".join(w for w in words if w not in ORIGINAL))]
 
+    by_sound = False
+
     def answer(row, matches, ambiguous, candidates):
         target = _target(row, user, season, episode) if row else {"item_id": None, "kind": None,
                                                                     "show_id": None, "action": None}
-        return {**target, "matches": matches, "ambiguous": ambiguous, "candidate_ids": candidates}
+        return {**target, "matches": matches, "ambiguous": ambiguous, "candidate_ids": candidates,
+                "by_sound": by_sound}
 
     if not query:
         asked = random_pick or genre or unwatched or bool(flt)
@@ -410,22 +541,38 @@ def _find(q, kinds, season, episode, genre, unwatched, random_pick, exclude, use
         rows = _collapse(rows)
         return answer(random.choice(rows), len(rows), False, [])
 
+    taught = activity.meant(user, " ".join(tokens(q)), "item_id")        # "when I say this, I mean that" (1.38.0)
+    if taught and (row := next((r for r in rows if r["id"] == taught), None)):
+        return answer(row, 1, False, [])
+
     # A spoken year narrows, but "1917" and "2012" are titles as well as years, so it is only taken
     # as a year when the title words still match something without it.
     year = None
     if len(query) > 1 and YEAR.match(query[-1]):
         year, query = int(query[-1]), query[:-1]
 
-    scored = []
-    for r in rows:
-        s = max((score_name(query, n) for n in _names(r)), default=0)
-        if s and year is not None:
-            if r.get("year") and abs(r["year"] - year) <= 1:
-                s += 10
-            else:
-                continue
-        if s:
-            scored.append((s, r))
+    def scoring(score, names, said):
+        out = []
+        for r in rows:
+            s = max((score(said, n) for n in names(r)), default=0)
+            if s and year is not None:
+                if r.get("year") and abs(r["year"] - year) <= 1:
+                    s += 10
+                else:
+                    continue
+            if s:
+                out.append((s, r))
+        return out
+
+    scored = scoring(score_name, _own_names, query)
+    if not scored:
+        scored = scoring(score_name, _aka_names, query)
+    # 1.26.10: only when the words were Cyrillic and nothing matched — so whatever matches today
+    # matches exactly as before, and the sound pass can only ever turn "nothing" into something.
+    if not scored and CYRILLIC.search(" ".join(query)):
+        said = sound_tokens(" ".join(query), spoken=True)
+        scored = scoring(score_sound, _sound_names, said)
+        by_sound = bool(scored)
     scored.sort(key=lambda x: (-x[0], x[1].get("year") or 9999, x[1]["id"]))
     best = _collapse([r for _, r in scored])
     if not best:
@@ -464,6 +611,53 @@ def now_playing_id(user: dict = Depends(auth.current_user)):
     if has(user, "titles"):
         out.update(describe([last["item_id"]], user).get(last["item_id"], {}))
     return out
+
+
+# ---------------------------------------------------------------- what was watched (1.26.13)
+HISTORY_MAX = 50
+HISTORY_KINDS = {"any": ("movie", "episode"), "film": ("movie",), "show": ("episode",)}
+
+
+@router.get("/history")
+def history(limit: int = Query(10, ge=1, le=HISTORY_MAX), kind: str = "any",
+            user: dict = Depends(auth.current_user)):
+    """The caller's own account's films and episodes, newest first — for Jarvis to answer "what did I watch
+    lately" and "continue the last series". Raw data, drawn by whoever asks (Vlad, 17 Nov: no embedded
+    panels). Ids, numbers, times and the device name Vlad gave; titles only with a `titles` key, as on
+    every other answer here. Only libraries the account may see, and only titles still in the library."""
+    if kind not in HISTORY_KINDS:
+        raise HTTPException(400, f"kind must be one of {', '.join(HISTORY_KINDS)}")
+    kinds = HISTORY_KINDS[kind]
+    where, params = auth.library_filter(user, "i.library_id")
+    marks = ",".join(f":k{n}" for n in range(len(kinds)))
+    params = {**params, **{f"k{n}": k for n, k in enumerate(kinds)}, "uid": user["id"], "lim": limit}
+    with db() as con:
+        rows = con.execute(
+            f"SELECT w.item_id, w.position, w.duration, w.completed, w.updated_at, w.device, i.kind, "
+            f"i.index_number, se.parent_index AS season, se.parent_id AS show_id FROM watch_state w "
+            f"JOIN items i ON i.id = w.item_id "
+            f"LEFT JOIN items se ON i.kind = 'episode' AND se.id = i.parent_id "
+            f"WHERE w.user_id = :uid AND w.updated_at IS NOT NULL AND i.kind IN ({marks}) AND {where} "
+            f"ORDER BY w.updated_at DESC, w.item_id DESC LIMIT :lim", params).fetchall()
+    out = []
+    for r in rows:
+        ep = r["kind"] == "episode"
+        # A finished title is stored at position 0; say how far that was — all of it.
+        duration = r["duration"] or None
+        position = duration if r["completed"] and duration else r["position"]
+        out.append({"item_id": r["item_id"], "kind": "episode" if ep else "film",
+                    "show_id": r["show_id"] if ep else None,
+                    "season": r["season"] if ep else None, "episode": r["index_number"] if ep else None,
+                    "position_s": round(position or 0, 1), "duration_s": round(duration, 1) if duration else None,
+                    "completed": bool(r["completed"]), "watched_at": round(r["updated_at"]),
+                    "device": r["device"]})
+    from .assistant import describe, has
+    if has(user, "titles"):
+        names = describe([h["item_id"] for h in out], user)
+        for h in out:
+            d = names.get(h["item_id"], {})
+            h.update({k: d.get(k) for k in ("title", "year", "episode_title")})
+    return {"items": out}
 
 
 @router.get("/items/{item_id}/playable")

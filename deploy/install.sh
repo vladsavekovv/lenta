@@ -96,10 +96,15 @@ if [[ "$(uname -m)" != "x86_64" && "$FFMPEG_MODE" == "bundled" ]]; then
   exit 1
 fi
 
-echo "==> Checking system packages (Python and download tools only)"
+echo "==> Checking system packages (Python, download tools, libarchive)"
 PKGS=(python3 python3-venv rsync curl ca-certificates xz-utils)
 MISSING=()
 for p in "${PKGS[@]}"; do dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed" || MISSING+=("$p"); done
+# libarchive (1.31.0) opens the .rar and .7z archives subtitle sites hand out. A library, nothing more;
+# Ubuntu 24.04 calls it libarchive13t64, older releases libarchive13. Without it .zip still works.
+if ! ldconfig -p 2>/dev/null | grep -q 'libarchive\.so\.13'; then
+  if apt-cache show libarchive13t64 >/dev/null 2>&1; then MISSING+=(libarchive13t64); else MISSING+=(libarchive13); fi
+fi
 if [[ ${#MISSING[@]} -gt 0 ]]; then
   echo "    installing: ${MISSING[*]}"
   if fuser /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock >/dev/null 2>&1; then

@@ -46,7 +46,8 @@
 /* Phones, upright or on their side (a sideways phone is wide but short): bottom tab bar layout. */
 @media (max-width: 720px), (max-height: 500px) and (hover: none), (max-height: 500px) and (any-pointer: coarse) {
   :root { --tabbar-h: calc(60px + env(safe-area-inset-bottom)); --gutter: 16px; }
-  .app { grid-template-columns: 1fr !important; }
+  /* the menu takes no room here; without the rows a short page was pushed down by half the space it left (1.33.0) */
+  .app { grid-template-columns: 1fr !important; grid-template-rows: auto 1fr; }
 
   /* ---------- bottom tab bar instead of the side menu ---------- */
   .rail { position: fixed !important; top: auto !important; bottom: 0; left: 0; right: 0; height: auto !important; width: auto;
@@ -98,6 +99,7 @@
   .modal-back { align-items: flex-end; padding: 0; }
   .modal { width: 100% !important; max-width: none; max-height: calc(100dvh - env(safe-area-inset-top) - 12px); border-radius: 18px 18px 0 0;
     padding-bottom: calc(18px + env(safe-area-inset-bottom)); overflow-y: auto; }
+  .modal form { background: inherit; }      /* the buttons below take their background from it; without it the page showed through */
   .modal .foot { position: sticky; bottom: calc(-18px - env(safe-area-inset-bottom)); background: inherit; padding-top: 12px; }
 
   /* title pages */

@@ -56,13 +56,20 @@ def to_vtt(file_row: dict, sub: dict) -> str | None:
             text = _srt_to_vtt(_decode(raw, lang))
         elif sub["codec"] == "vtt":
             text = _decode(raw, lang)
-        else:  # ass / ssa
+        else:  # ass / ssa / sub
             charenc = "UTF-8"
             try:
                 raw.decode("utf-8")
             except UnicodeDecodeError:
                 charenc = "CP1251" if lang in CYRILLIC_LANGS else "CP1252"
-            out = subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-sub_charenc", charenc,
+            # A MicroDVD .sub counts in frames, not seconds; without the film's frame rate FFmpeg assumes
+            # 23.976 and a 25 fps film drifts four per cent out of step. (Common in Bulgarian packs.)
+            # The demuxer is named, because FFmpeg's guess misses a short MicroDVD file; a frame rate written
+            # in the file itself ({1}{1}25.000) still wins over this one. SubViewer .sub is in seconds.
+            fps = []
+            if sub["codec"] == "sub" and re.match(r"\s*\{\d+\}\{\d*\}", _decode(raw[:4096], lang).lstrip("\ufeff")):
+                fps = ["-f", "microdvd"] + (["-subfps", f"{float(file_row['fps']):g}"] if file_row.get("fps") else [])
+            out = subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-sub_charenc", charenc, *fps,
                                   "-i", str(path), "-f", "webvtt", "pipe:1"], capture_output=True, timeout=60)
             text = out.stdout.decode("utf-8", errors="replace") if out.returncode == 0 else None
     else:

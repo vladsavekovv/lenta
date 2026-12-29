@@ -113,7 +113,8 @@ check("the tiles are fetched beside the grid, not before it",
 check("a failure to fetch them leaves the page working",
       ".catch(() => ({ genres: [] }))" in views)
 check("the row is hidden once you are inside a genre — it is a way in, not a way back",
-      "${genre || filter || q.get('q') ? '' : genreRow(tiles.genres, id)}" in views)
+      any(f"${{genre || filter || q.get('q'){extra} ? '' : genreRow(tiles.genres, id)}}" in views
+          for extra in ("", " || narrow.label")))   # 1.26.4: also hidden on a link narrowed by years or days
 
 # ---------------------------------------------------------------------------------------------------
 print("\n3. against the real server")

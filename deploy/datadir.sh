@@ -86,15 +86,19 @@ prepare_data_dir() {
 
 # systemd unit with the chosen user, data folder and (optional) separate transcode folder.
 render_unit() {
-  local template="$1" data="$2" transcode extra=""
+  local template="$1" data="$2" transcode extra="" rw="" d
   transcode="$(sed -n 's/^LENTA_TRANSCODE_DIR=//p' "$ENV_FILE" | tail -1)"
   if [[ -n "$transcode" && "$transcode" != "$data" && "$transcode" != "$data"/* ]]; then
     mkdir -p "$transcode"
     chown "$SERVICE_USER:$SERVICE_GROUP" "$transcode"
-    extra=" $transcode"
+    extra="$transcode"
   fi
+  # ProtectSystem=full and ProtectHome=read-only close these; anything else must not be named (see the template).
+  for d in "$data" "$extra"; do
+    case "$d" in /home/*|/root/*|/run/user/*|/usr/*|/boot/*|/efi/*|/etc/*) rw="$rw $d" ;; esac
+  done
   sed -e "s|@SERVICE_USER@|$SERVICE_USER|g" -e "s|@SERVICE_GROUP@|$SERVICE_GROUP|g" \
-      -e "s|@DATA_DIR@|$data|g" -e "s|@EXTRA_RW@|$extra|g" \
+      -e "s|@DATA_DIR@|$data|g" -e "s|@READ_WRITE@|${rw# }|g" \
       "$template" > /etc/systemd/system/lenta.service
   chmod 644 /etc/systemd/system/lenta.service
 }

@@ -44,6 +44,7 @@
   html.topnav body .rail a[href="#/"] { order: 1; }
   html.topnav body .rail .lib-list { order: 2; }
   html.topnav body .rail a[href="#/mylist"] { order: 3; }
+  html.topnav body .rail a[href="#/outnow"] { order: 4; }
   /* The menu down the side keeps the name clear of the first link with fourteen pixels underneath it.
      In a bar those fourteen pixels are inside the thing being centred, so the name rides seven
      pixels above the line the menu sits on — plainly visible from a sofa, and the old remedy was a
@@ -92,7 +93,8 @@
 
   /* not enough room for every library: one "Libraries" button instead (body.nav-compact, set by app.js) */
   html.topnav body.nav-compact .rail .lib-list,
-  html.topnav body.nav-compact .rail a[href="#/mylist"] { display: none !important; }
+  html.topnav body.nav-compact .rail a[href="#/mylist"],
+  html.topnav body.nav-compact .rail a[href="#/outnow"] { display: none !important; }
   html.topnav body.nav-compact .rail .tabbar { display: flex !important; order: 2; position: static; height: auto;
     background: none; border: 0; padding: 0; box-shadow: none; }
   html.topnav body.nav-compact .rail .tabbar > :not(#tab-libs) { display: none !important; }

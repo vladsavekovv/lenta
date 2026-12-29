@@ -130,7 +130,10 @@ check("and both films and shows keep them as `aka`", meta.count('"aka": _aka(d)'
 # ---------------------------------------------------------------------------------------------------
 print("\n2. matching against a library made for this test")
 
-subprocess.run(["bash", "/tmp/claude-0/intro/uplive.sh"], timeout=180, stdout=subprocess.DEVNULL)
+# The server must not inherit this script's own LENTA_DATA_DIR (a temporary folder for its imports): if
+# this is the run that starts it, it would come up on an empty database and nobody could sign in.
+subprocess.run(["bash", "/tmp/claude-0/intro/uplive.sh"], timeout=180, stdout=subprocess.DEVNULL,
+               env={k: v for k, v in os.environ.items() if k != "LENTA_DATA_DIR"})
 
 SCRATCH = "Find test (temporary)"
 SHOWS = "Find test shows (temporary)"
@@ -258,8 +261,9 @@ print("\n3. the answers carry ids, counts and flags — never a title")
 # states, seconds and the names Vlad gave them — nothing from TMDB. test_players.py checks its insides.
 # "channel_id" added on purpose in 1.26.0: find can name a live channel ("put Nova on"); null otherwise.
 # A channel's name is Vlad's playlist's or the broadcaster's, and it is not in this answer either.
+# "by_sound" added on purpose in 1.26.10: a flag saying the match was by how the words sound. Not from TMDB.
 KEYS = {"item_id", "kind", "show_id", "action", "matches", "ambiguous", "candidate_ids", "state", "playable",
-        "players", "channel_id"}
+        "players", "channel_id", "by_sound"}
 WORDS = {None, "movie", "episode", "start", "resume", "next", "rewatch", "missing",
          "playing", "paused", "buffering", "ended", "stopped"}
 titles = {r[0] for r in con.execute("SELECT title FROM items WHERE title IS NOT NULL AND length(title) > 3")}

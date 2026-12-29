@@ -39,7 +39,7 @@ const MID = 60;
 mkdirSync(OUT, { recursive: true });
 
 // ---- CSS ----------------------------------------------------------------------------------------------
-const files = ['css/fonts.css', 'css/app.css', 'css/mobile.css', 'css/theme-netflix.css', 'css/theme-hbo.css', 'css/tv.css'];
+const files = ['css/fonts.css', 'css/app.css', 'css/activity.css', 'css/mobile.css', 'css/theme-netflix.css', 'css/theme-hbo.css', 'css/tv.css'];
 let css = files.map(f => readFileSync(join(WEB, f), 'utf8')).join('\n');
 
 // split "a, b" at top level only
@@ -198,6 +198,17 @@ __POLYFILLS__
     if (!C.replaceWith) C.replaceWith = function () { if (this.parentNode) this.parentNode.replaceChild(frag(arguments), this); };
   }
   if (!E.toggleAttribute) E.toggleAttribute = function (n, f) { var on = f === undefined ? !this.hasAttribute(n) : !!f; if (on) this.setAttribute(n, ''); else this.removeAttribute(n); return on; };
+  // 1.26.12: play() has returned a promise only since Chromium 50; on a 2017 set (47) it returns nothing,
+  // so every "video.play().catch(...)" in the app threw — after play() had already started the stream.
+  // A remote "audio en" switched the track and then reported "failed" in 0.6 s (Jarvis, 17 Nov). Where
+  // the engine already returns a promise this hands it back untouched.
+  if (window.HTMLMediaElement) {
+    var nativePlay = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      var r = nativePlay.apply(this, arguments);
+      return r && typeof r.then === 'function' ? r : Promise.resolve();
+    };
+  }
   // Scrolling an element by script arrived in Chromium 61, and so did the settings object for
   // scrollIntoView. Both matter on a television: the arrows at the end of a row call scrollBy, and the
   // focus ring asks to be brought into view "nearest" after every press. An engine that cannot read the
@@ -283,13 +294,18 @@ __POLYFILLS__
       var want = new Map();
       RULES.forEach(function (r) { try { document.querySelectorAll(r[0]).forEach(function (el) { want.set(el, r[1]); }); } catch (e) {} });
       document.querySelectorAll('[data-ar]').forEach(function (el) { if (!want.get(el)) { el.style.height = ''; el.removeAttribute('data-ar'); } });
+      // Every width is asked first and every height written after (1.35.1). Written one by one as they were
+      // asked, each answer made the engine lay the whole page out again: once per picture.
+      var set = [];
       want.forEach(function (ratio, el) {
         if (!ratio) return;
         if (el.style.height && !el.hasAttribute('data-ar')) return;          // the page set its own height
-        var w = el.getBoundingClientRect().width;
-        if (w > 0) { el.style.height = (w / ratio) + 'px'; el.setAttribute('data-ar', ''); }
+        var w = el.getBoundingClientRect().width, h = (w / ratio) + 'px';
+        if (w > 0 && el.style.height !== h) set.push([el, h]);
       });
+      set.forEach(function (x) { x[0].style.height = x[1]; x[0].setAttribute('data-ar', ''); });
     };
+    window.lentaSizes = run;          // for a page that has to know its own heights now rather than next frame
     var later = function () { if (!queued) { queued = true; requestAnimationFrame(run); } };
     new MutationObserver(later).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
     window.addEventListener('resize', later);

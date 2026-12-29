@@ -2,16 +2,19 @@
 import asyncio
 import mimetypes
 import os
+import sqlite3
 import threading
+import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import (about, api_admin, api_auth, api_editor, api_extras, api_library, assistant, events, find, players, api_livetv, api_network, api_playback,
+from . import (about, activity, api_activity, api_admin, api_auth, api_editor, api_extras, api_library, assistant, events, find, players, search, api_livetv, api_network, api_playback,
                api_prefs, api_streaming, api_subtitles, api_system, certs, epg, intros, livestream, livetv, logs,
-               scanner, streaming, trailers, transcode, trickplay, watcher)
+               scanner, storage, streaming, outnow, api_outnow, trailers, transcode, trickplay, watcher)
+from .compress import Compress
 from .config import APP_NAME, TMDB_KEY_ENV, VERSION, WEB_DIR, ensure_dirs
 from .db import get_setting, init_db, set_setting
 
@@ -40,6 +43,8 @@ async def _scheduled_scans() -> None:
             intros.start()
         if minutes == 5 or minutes % 720 == 0:       # what the streaming services are showing: twice a day
             streaming.request_refresh()              # (the fetch itself only runs when a day has passed)
+        if minutes == 6 or minutes % 720 == 1:       # Out Now: the month's new releases, likewise once a day
+            outnow.request_refresh()
         try:
             interval = int(get_setting("scan_interval_minutes") or 0)
         except ValueError:
@@ -66,10 +71,13 @@ async def lifespan(app: FastAPI):
         set_setting("tmdb_api_key", TMDB_KEY_ENV)
         log.info("TMDB key taken from LENTA_TMDB_KEY")
     log.info("%s %s starting", APP_NAME, VERSION)
+    storage.start()                     # notices the data folder going away and coming back (1.38.5)
     transcode.start_housekeeping()
     threading.Thread(target=transcode.detect_hardware, daemon=True).start()
     # this machine's names and addresses, asked for once here rather than while someone waits for a page
     threading.Thread(target=certs.local_names, name="lenta-names-warm", daemon=True).start()
+    search.warm()                       # the search index, so the first search does not wait for it
+    activity.start()                    # writes down what is watched, on a thread of its own (1.38.0)
     livetv.start_background()           # finds USB tuners and scans a new one, quietly
     epg.start_sweeping()                # fills in the guide for multiplexes nobody is watching
     task = asyncio.create_task(_scheduled_scans())
@@ -93,6 +101,8 @@ app.include_router(find.router)
 app.include_router(players.router)
 app.include_router(assistant.router)
 app.include_router(assistant.admin)
+app.include_router(api_activity.router)
+app.include_router(api_activity.admin)
 app.include_router(events.router)
 app.include_router(api_playback.router)
 app.include_router(api_admin.router)
@@ -105,6 +115,8 @@ app.include_router(api_editor.router)
 app.include_router(api_network.router)
 app.include_router(api_streaming.router)
 app.include_router(api_streaming.read)
+app.include_router(api_outnow.router)
+app.include_router(api_outnow.admin)
 app.include_router(api_network.public)
 app.include_router(api_livetv.router)
 app.include_router(api_livetv.read)
@@ -114,6 +126,9 @@ app.include_router(intros.router)
 
 @app.exception_handler(Exception)
 async def unhandled(request: Request, exc: Exception):
+    if storage.is_away(exc) or (storage.away() and isinstance(exc, (OSError, sqlite3.Error))):       # 1.38.5
+        return JSONResponse({"detail": storage.MESSAGE}, status_code=503,       # the page tries again by itself
+                            headers={"Retry-After": "5", "X-LENTA-Reason": "storage"})
     log.exception("Unhandled error on %s: %s", request.url.path, exc)
     return JSONResponse({"detail": "The server hit an unexpected error. Details are in the server log."},
                         status_code=500)
@@ -160,6 +175,11 @@ if WEB_DIR.exists():
 # `i.ytimg.com` is the YouTube thumbnail strip in the trailer picker (`editor.js`), the one external
 # image the client loads directly rather than through `/api/img`.
 # `blob:`/`data:` are needed by hls.js and by the artwork the client draws itself.
+# `worker-src 'self' blob:` (1.32.3): hls.js runs its stream converter in a worker it makes from a blob.
+# Without the directive the browser falls back to `script-src`, refuses the worker ("Creating a worker from
+# 'blob:…' violates…", three red lines per film in Vlad's console, 11 Dec) and hls.js does all of that work
+# on the page itself — on a remuxed 1080p film, 10–16 MB pieces, alongside everything else the page draws.
+# A blob worker can only be made by script already running in the page, so this lets nothing new in.
 CSP = ("default-src 'self'; "
        "script-src 'self' 'unsafe-inline' 'unsafe-eval'; "
        "style-src 'self' 'unsafe-inline'; "
@@ -167,6 +187,7 @@ CSP = ("default-src 'self'; "
        "media-src 'self' data: blob: https://*.apple.com https://*.mzstatic.com; "
        "font-src 'self' data:; "
        "connect-src 'self'; "
+       "worker-src 'self' blob:; "
        "frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com; "
        "object-src 'none'; "
        "base-uri 'self'; "
@@ -197,9 +218,17 @@ async def revalidate_web_files(request, call_next):
     """Browsers must check the web client's files on every load (a quick 304 when unchanged), so
     an update is picked up by a normal refresh instead of an old cached copy hanging around.
     Also where LENTA states what the browser should enforce for it (see SECURITY_HEADERS)."""
+    began = time.perf_counter()
     response = await call_next(request)
+    key = getattr(request.state, "key", None)            # an assistant's: each of its requests is counted (activity.py)
+    if key:
+        activity.tell("request", key_id=key["id"], path=activity.kind_of(request.url.path), refused=response.status_code in (401, 403, 429),
+                      ms=(time.perf_counter() - began) * 1000)
     if request.url.path.endswith((".js", ".css", ".html", "/")) and "cache-control" not in response.headers:
         response.headers["Cache-Control"] = "no-cache"
     for header, value in SECURITY_HEADERS.items():
         response.headers.setdefault(header, value)
     return response
+
+
+app.add_middleware(Compress)          # outermost: it sees each answer as it leaves

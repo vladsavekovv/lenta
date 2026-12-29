@@ -31,7 +31,7 @@ log = logs.get("epg")
 # parse_eit drops the ones describing multiplexes we are not tuned to.
 EIT_FILTER, EIT_MASK = 0x40, 0xC0
 
-KEEP_PAST = 6 * 3600          # a finished programme stays this long: "what was that?" is a fair question
+KEEP_PAST = 26 * 3600         # a finished programme stays this long: a day back can be watched (1.40.0; it was six hours)
 KEEP_AHEAD = 14 * 86400       # anything claiming to be further off than this is a misread table
 HARVEST_SECONDS = 180         # a multiplex gives up a full week in two or three minutes
 
@@ -240,8 +240,8 @@ def window(source_id: int, uids: list[str], start: float, stop: float) -> dict[s
 def coverage() -> dict:
     """How much guide there is, for the Live TV settings page to report."""
     with db() as con:
-        row = con.execute("SELECT COUNT(*) AS n, COUNT(DISTINCT uid) AS channels, "
-                          "MIN(start) AS first, MAX(stop) AS last FROM tv_programmes").fetchone()
+        row = con.execute("SELECT COUNT(*) AS n, COUNT(DISTINCT uid) AS channels, MIN(start) AS first, MAX(stop) AS last "
+                          "FROM tv_programmes WHERE source_id IN (SELECT id FROM tv_sources WHERE enabled = 1)").fetchone()
     n = row["n"] or 0
     return {"programmes": n, "channels": row["channels"] or 0,
             "first": row["first"], "last": row["last"],

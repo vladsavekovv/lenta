@@ -1,6 +1,7 @@
 // Music and audiobooks: what plays in the bar at the bottom of the screen (drawn by dock.js).
 // Songs: a queue of tracks. An audiobook: its parts (files) played as one long recording, with chapters,
 // speed, back 15 / forward 30 seconds, and your place kept on the server (Continue watching, other devices).
+import { deviceName } from './remote.js';
 import { api } from './api.js';
 import { dockRefresh, dockRegister } from './dock.js';
 import { fmtTime, icon, img, popMenu, toast } from './ui.js';
@@ -301,13 +302,13 @@ dockRegister({
 function report(stateName) {
   if (book) {
     api.post('/api/progress', { item_id: book.id, position: bookPos(), duration: book.duration, state: stateName,
-      play_id: playId, mode: 'direct' }).catch(() => {});
+      play_id: playId, mode: 'direct', device: deviceName() }).catch(() => {});
     return;
   }
   const t = queue[index];
   if (!t) return;
   api.post('/api/progress', { item_id: t.id, position: audio.currentTime || 0, duration: audio.duration || t.duration || 0,
-    state: stateName, play_id: playId, mode: transcodeIds.has(t.id) ? 'transcode' : 'direct' }).catch(() => {});
+    state: stateName, play_id: playId, mode: transcodeIds.has(t.id) ? 'transcode' : 'direct', device: deviceName() }).catch(() => {});
 }
 
 audio.addEventListener('loadedmetadata', () => {
@@ -364,7 +365,7 @@ window.addEventListener('pagehide', () => {
   if (!book) return;
   try {
     navigator.sendBeacon?.('/api/progress', new Blob([JSON.stringify({ item_id: book.id, position: bookPos(),
-      duration: book.duration, state: 'paused', play_id: playId, mode: 'direct' })], { type: 'application/json' }));
+      duration: book.duration, state: 'paused', play_id: playId, mode: 'direct', device: deviceName() })], { type: 'application/json' }));
   } catch { /* nothing to do */ }
 });
 

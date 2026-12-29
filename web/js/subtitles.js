@@ -76,8 +76,47 @@ export async function subtitleSearch(container, { itemId, fileId, lang, onDone }
   run();
 }
 
+// Subtitles from a file on this computer: one .srt/.vtt/.ass/.ssa/.sub, or a .zip/.rar/.7z of them (1.31.0).
+// The file's own name decides the language where it says one (Film.bg.srt); the picker covers the rest.
+// onDone(list) with the tracks that were added.
+export const UPLOAD_ACCEPT = '.zip,.rar,.7z,.srt,.vtt,.ass,.ssa,.sub';
+export async function subtitleUpload(container, { itemId, fileId, lang, onDone }) {
+  await ensureLanguages();
+  const start = lang || state.prefs?.subtitle_lang || 'en';
+  mount(container, html`<div class="sub-upload">
+    <div class="bar"><select class="input" aria-label="Language of the subtitles">${languageOptions(start)}</select>
+      <label class="btn">${icon('plus')}Choose a file…<input type="file" accept="${UPLOAD_ACCEPT}" hidden></label></div>
+    <p class="note" style="color:var(--muted);margin:6px 2px 0">A .zip, .rar or .7z, or one .srt, .vtt, .ass, .ssa or .sub. A language
+      in the file's name (Film.bg.srt) is used; otherwise the one chosen here. From a season's archive only this episode's file is kept.</p>
+    <div class="sub-up-out" aria-live="polite"></div></div>`);
+  const select = container.querySelector('select');
+  const input = container.querySelector('input[type=file]');
+  const out = container.querySelector('.sub-up-out');
+  input.addEventListener('change', async () => {
+    const f = input.files?.[0];
+    input.value = '';
+    if (!f) return;
+    if (f.size > 20 * 1024 * 1024) {             // the server stops reading at 20 MB; say so before sending
+      mount(out, html`<p class="error-text" style="margin:6px 2px">That file is larger than 20 MB</p>`);
+      return;
+    }
+    mount(out, html`<p style="color:var(--muted);margin:6px 2px">Adding ${f.name}…</p>`);
+    try {
+      const r = await api.send(`/api/subtitles/upload?item_id=${itemId}${fileId ? `&file_id=${fileId}` : ''}`
+        + `&language=${encodeURIComponent(select.value)}&name=${encodeURIComponent(f.name)}`, f);
+      const n = r.added.length;
+      mount(out, html`<p style="margin:6px 2px">${n ? `${n} subtitle file${n === 1 ? '' : 's'} added` : 'Nothing new was added'}${
+        r.skipped.length ? html`<br><small style="color:var(--muted)">Left out: ${r.skipped.slice(0, 6).map(x => `${x.name} (${x.reason})`).join(', ')}${
+          r.skipped.length > 6 ? ` and ${r.skipped.length - 6} more` : ''}</small>` : ''}</p>`);
+      if (n) { toast(`${n === 1 ? `${langName(r.added[0].lang)} subtitles` : `${n} subtitle files`} added`); onDone?.(r.added); }
+    } catch (ex) {
+      mount(out, html`<p class="error-text" style="margin:6px 2px">${ex.message}</p>`);
+    }
+  });
+}
+
 function subLabel(s) {
-  const kind = s.downloaded ? 'Downloaded' : s.external ? 'File next to the video' : s.image ? 'Embedded · picture' : 'Embedded';
+  const kind = s.provider === 'upload' ? 'Uploaded' : s.downloaded ? 'Downloaded' : s.external ? 'File next to the video' : s.image ? 'Embedded · picture' : 'Embedded';
   return html`<span>${langName(s.lang || s.language)}${s.title ? html` <small>· ${s.title}</small>` : ''}
     ${s.forced ? html` <small>· forced</small>` : ''}${s.hearing_impaired ? html` <small>· SDH</small>` : ''}<br><small>${kind}</small></span>`;
 }
@@ -87,6 +126,8 @@ export async function openSubtitleDialog(item, file) {
   const online = state.features?.subtitles_online;
   const m = modal(html`<h2>Subtitles</h2>
     <div class="sub-have" id="sd-have"></div>
+    <h3 style="font:500 18px/1.2 var(--display);margin:0 0 12px">Add from a file</h3>
+    <div id="sd-upload" style="margin-bottom:18px"></div>
     <h3 style="font:500 18px/1.2 var(--display);margin:0 0 12px">Find online</h3>
     <div id="sd-search">${online ? '' : html`<p style="color:var(--muted)">Online subtitles are off. An administrator can add an
       OpenSubtitles API key in Settings › Subtitles.</p>`}</div>
@@ -106,6 +147,10 @@ export async function openSubtitleDialog(item, file) {
     }));
   };
   renderHave();
+  subtitleUpload(m.box.querySelector('#sd-upload'), { itemId: item.id, fileId: file.id, onDone: (subs) => {
+    file.subtitles = [...(file.subtitles || []), ...subs];
+    renderHave();
+  } });
   if (online) {
     subtitleSearch(m.box.querySelector('#sd-search'), { itemId: item.id, fileId: file.id, onDone: (sub) => {
       file.subtitles = [...(file.subtitles || []), sub];

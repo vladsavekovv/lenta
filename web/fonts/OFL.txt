@@ -1,7 +1,10 @@
 Golos Text: Copyright The Golos Text Project Authors (https://github.com/googlefonts/golos-text)
 Oswald: Copyright The Oswald Project Authors (https://github.com/googlefonts/OswaldFont)
 
-Both fonts are licensed under the SIL Open Font License, Version 1.1.
+Forum: Copyright (c) 2011, Denis Masharov <denis.masharov@gmail.com>, with Reserved Font Name "Forum".
+Underdog: Copyright (c) 2012, Sergey Steblina (sergey@steblina.com), Jovanny Lemonad (lemonad@jovanny.ru), with Reserved Font Name 'Underdog'
+
+These fonts are licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at: https://openfontlicense.org
 
 -----------------------------------------------------------

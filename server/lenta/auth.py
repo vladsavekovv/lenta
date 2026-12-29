@@ -62,8 +62,41 @@ def revoke_tokens(user_id: int) -> None:
         con.execute("UPDATE users SET token_epoch = token_epoch + 1 WHERE id = ?", (user_id,))
 
 
+_out: set[str] | None = None            # the sessions signed out of; one process serves everybody, so this is all of them
+
+
+def _session(payload: dict) -> str:
+    """A token's own number. The ones from before 1.38.2 have none: whose it is and the second it was made say as much."""
+    return str(payload.get("sid") or f"{payload.get('sub')}.{payload.get('iat')}")
+
+
+def _ended(payload: dict) -> bool:
+    global _out
+    if _out is None:
+        with db() as con:
+            con.execute("DELETE FROM signed_out WHERE until < ?", (time.time(),))
+            _out = {r["session"] for r in con.execute("SELECT session FROM signed_out")}
+    return _session(payload) in _out
+
+
+def end_session(request: Request) -> None:
+    """Sign out: this browser, and nobody else (1.38.2). From 1.19.0 it ended every session of the account, because a
+    token could not be taken back alone. Now it can: the token stops working at once, wherever a copy of it is."""
+    token = _token_from_request(request)
+    if not token or token.startswith(KEY_PREFIX):
+        return
+    try:
+        payload = jwt.decode(token, _secret(), algorithms=["HS256"])
+    except jwt.PyJWTError:
+        return
+    if not _ended(payload):
+        with db() as con:
+            con.execute("INSERT OR REPLACE INTO signed_out(session, until) VALUES(?,?)", (_session(payload), float(payload.get("exp") or time.time() + TOKEN_DAYS * 86400)))
+        _out.add(_session(payload))
+
+
 def issue_token(user_id: int) -> str:
-    payload = {"sub": str(user_id), "iat": int(time.time()), "ep": _epoch(user_id),
+    payload = {"sub": str(user_id), "sid": secrets.token_urlsafe(9), "iat": int(time.time()), "ep": _epoch(user_id),
                "exp": int(time.time()) + TOKEN_DAYS * 86400}
     return jwt.encode(payload, _secret(), algorithm="HS256")
 
@@ -110,6 +143,7 @@ def _key_user(request: Request, token: str) -> dict | None:
     if not found:
         return None
     key, row = found
+    request.state.key = key              # for the count of what each key asks (main.py, 1.38.0)
     if not assistant.allowed(request.method, request.url.path, key["scopes"], bool(row["is_admin"])):
         raise HTTPException(403, "This assistant key may not do that")
     return {**dict(row), "key": key}
@@ -135,7 +169,9 @@ def user_from_request(request: Request) -> dict | None:
     if not row:
         return None                     # a deleted account's token stops working at once, as it should
     if int(payload.get("ep", 0)) != int(row["token_epoch"]):
-        return None                     # signed out, or the password changed, since this was issued
+        return None                     # the password changed since this was issued
+    if _ended(payload):
+        return None                     # signed out of
     return dict(row)
 
 

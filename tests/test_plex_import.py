@@ -65,8 +65,8 @@ INSERT INTO files(item_id, library_id, path, duration) VALUES
   (23, 2, '/m/shows/The Wire/Season 01/S01E02.mkv', 3600);
 """)
 # savek already has records in LENTA: Alien newer than Plex's, Ronin older than Plex's.
-con.execute("INSERT INTO watch_state VALUES (1, 11, 600, 7020, 0, 0, ?)", (T0 + 10 * DAY,))
-con.execute("INSERT INTO watch_state VALUES (1, 12, 0, 7320, 1, 3, ?)", (T0 - 10 * DAY,))
+con.execute("INSERT INTO watch_state (user_id, item_id, position, duration, completed, play_count, updated_at) VALUES (1, 11, 600, 7020, 0, 0, ?)", (T0 + 10 * DAY,))
+con.execute("INSERT INTO watch_state (user_id, item_id, position, duration, completed, play_count, updated_at) VALUES (1, 12, 0, 7320, 1, 3, ?)", (T0 - 10 * DAY,))
 con.close()
 
 # ---- Plex ----------------------------------------------------------------------------------------

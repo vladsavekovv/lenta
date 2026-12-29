@@ -260,3 +260,87 @@ html.tv.av-on .player .chrome { background: linear-gradient(transparent 55%, rgb
    that enforces that. */
 html.tv .genre-name { font-size: 20px !important; padding: 10px 20px !important; }
 html.tv .genre-count { font-size: 17px !important; padding: 4px 11px !important; }
+
+/* The editor of a themed section: as wide as the films over it, so that ▼ from any of them lands on it. */
+html.tv .th-pv-do .btn.th-add-btn { width: 100%; justify-content: center; }
+
+/* ---- 12. The menu, down the left in every theme (1.35.0) ---------------------------
+   A strip of pictures while the ring is on the page; while the ring is in it, it opens over
+   the page with the names. Nothing behind it moves, which is what makes that cheap. */
+html.tv .rail-toggle { display: none !important; }
+html.tv .rail .lib-more { display: none !important; }
+html.tv .rail { z-index: 40; border-right: 0 !important; background: var(--bg) !important; }
+/* The set of 2017 does not know what var(--bg) is and takes the default theme's, so the colour is written out too. */
+html.tv[data-theme="hbo"] .rail { background: #000 !important; }
+html.tv[data-theme="netflix"] .rail { background: #141414 !important; }
+html.tv[data-theme="noir"] .rail { background: #121214 !important; }
+html.tv[data-theme="abyss"] .rail { background: #08151A !important; }
+html.tv[data-theme="velvet"] .rail { background: #170C0F !important; }
+html.tv[data-theme="aurora"] .rail { background: #0B0D1C !important; }
+html.tv[data-theme="hbo"] .rail a.active::before { background: #71B8F2 !important; }
+html.tv[data-theme="netflix"] .rail a.active::before { background: #E50914 !important; }
+/* Both states are the same list, laid out the same way in every theme; only the width changes, so no icon moves. */
+html.tv .rail svg { width: 25px !important; height: 25px !important; flex: none; }
+html.tv body.rail-collapsed .rail {
+  width: 68px !important; box-sizing: border-box; padding: 24px 8px 18px !important; align-items: stretch !important; gap: 2px !important;
+  overflow-x: hidden; overflow-y: auto;
+}
+html.tv .rail::-webkit-scrollbar { display: none; }
+html.tv body.rail-collapsed .brand-row { flex-direction: column; align-items: flex-start !important; padding: 0 0 24px 12px !important; margin: 0 !important; }
+html.tv body.rail-collapsed .rail .brand-mark-link { width: auto !important; padding: 0 !important; }
+html.tv body.rail-collapsed .rail a, html.tv body.rail-collapsed .rail button.navlike {
+  justify-content: flex-start !important; width: 100% !important; padding: 12px 13px !important; box-sizing: border-box; flex-shrink: 0; min-height: 49px; font-size: 20px;
+}
+html.tv body.rail-collapsed .rail button.navlike { padding-left: 11px !important; }
+html.tv body.rail-collapsed .rail .group { display: block !important; visibility: hidden; height: 34px; margin: 0 !important; padding: 14px 13px 0 !important; box-sizing: border-box; font-size: 14px; line-height: 1; white-space: nowrap; }
+html.tv[data-theme] body.rail-collapsed .rail a.active { border-radius: 8px !important; }
+html.tv[data-theme]:not(.menu-open) body.rail-collapsed .rail a.active { background: none !important; }
+html.tv.menu-open body.rail-collapsed .rail { width: 330px !important; box-shadow: 40px 0 90px 30px rgba(0, 0, 0, .8) !important; }
+html.tv.menu-open body.rail-collapsed .rail .label { display: block !important; line-height: 1.2; }
+html.tv.menu-open body.rail-collapsed .rail .group { visibility: visible; }
+/* These two themes were drawn with the bar across the top and leave room for it over the banner. */
+html.tv[data-theme="hbo"] .hero, html.tv[data-theme="netflix"] .hero { padding-top: 0 !important; }
+
+/* ---- 13. Where the ring is taken, it stays --------------------------------------- */
+html.tv .track { scroll-snap-type: none !important; }
+html.tv, html.tv body { overflow-anchor: none; }
+/* a title that has not arrived yet, in a big library */
+html.tv .near-wait .frame { background: rgba(255, 255, 255, .06); }
+html.tv #grid .card .caption .s { min-height: 1.3em; }
+
+/* ---- 14. The press was taken ------------------------------------------------------ */
+html.tv .tv-going .frame, html.tv .btn.tv-going { opacity: .62; }
+html.tv.tv-busy::after {
+  content: ''; position: fixed; left: 50%; top: 50%; margin: -32px 0 0 -32px; width: 64px; height: 64px; z-index: 90; border-radius: 50%;
+  border: 5px solid rgba(255, 255, 255, .28); border-top-color: #fff; box-sizing: border-box; animation: spin .9s linear infinite;
+}
+html.tv .modal.tv-leave { max-width: 460px; text-align: center; }
+html.tv .modal.tv-leave .foot { justify-content: center; }
+html.tv .modal.tv-leave .btn { min-width: 150px; justify-content: center; font-size: 19px; }
+
+/* ---- 15. The Live TV page from the sofa ------------------------------------------- */
+html.tv .tv-grid { grid-template-columns: repeat(auto-fill, minmax(216px, 1fr)) !important; gap: 26px 22px !important; }
+html.tv.no-grid .tv-grid > * { flex: 0 0 216px !important; width: 216px; margin: 0 22px 26px 0 !important; }
+html.tv .tv-card-name { font-size: 19px; }
+html.tv .tv-card-sub { font-size: 16px; }
+html.tv .tv-card-when { font-size: 15px; }
+html.tv .tv-card-no { font-size: 15px; padding: 5px 8px; }
+html.tv .tv-groups { margin-bottom: 26px; }
+html.tv .tv-groups .pill { font-size: 19px; padding: 9px 20px; }
+
+/* ---- 16. The guide: its sizes come from its own slider (guideStyle in views.js) ---- */
+html.tv .guide-zoom { display: flex; align-items: center; margin-right: 14px; font-size: 19px; color: #cfcad6; }
+html.tv .guide-zoom .zoom { width: 190px; margin-left: 14px; }
+html.tv .guide-nav .btn { font-size: 19px; padding: 10px 18px; }
+html.tv .guide-page .lead { font-size: 18px; }
+html.tv .guide-ch span { white-space: normal; line-height: 1.18; }         /* two lines: the end of the name is what tells Max Sport 1 from 2 */
+html.tv .guide-prog small { white-space: nowrap; }
+
+/* ---- 17. What is on, in the bar under a channel ------------------------------------ */
+html.tv .player.live .dk-t { font-size: 24px; }
+html.tv .player.live .dk-s { font-size: 21px; color: rgba(255, 255, 255, .86); }
+html.tv .player.live .dk-time { font-size: 17px; }
+
+/* Back to live, on a channel that can be gone back in (1.40.0): to be read from a sofa. */
+html.tv button.dk-live { font-size: 16px; padding: 5px 12px; }
+html.tv button.dk-live:focus { background: #fff !important; color: #111 !important; outline: none !important; box-shadow: none !important; }

@@ -4,9 +4,9 @@ import threading
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from . import auth
+from . import activity, auth
 from .config import VERSION
 from .db import db, get_setting, now, set_setting
 
@@ -142,22 +142,30 @@ def login(body: Credentials, request: Request, response: Response):
         row = con.execute("SELECT id, password_hash FROM users WHERE username = ?", (body.username.strip(),)).fetchone()
     if not row or not auth.verify_password(body.password, row["password_hash"]):
         _wrong_guess(request)
+        if row:                                   # a name nobody has is not written down: people type passwords there
+            activity.tell("did", user_id=row["id"], what="signin", ok=False, reason="wrong_password", detail=_who(request), device=activity.model_of(request.headers.get("user-agent", "")))
         raise HTTPException(401, "That username and password don't match")
     _right_guess(request)
+    activity.tell("did", user_id=row["id"], what="signin", detail=_who(request), device=activity.model_of(request.headers.get("user-agent", "")))
     _set_cookie(response, request, row["id"])
     return {"ok": True}
 
 
+class LogoutBody(BaseModel):
+    device_id: str = Field("", max_length=64)
+
+
 @router.post("/auth/logout")
-def logout(request: Request, response: Response):
+def logout(request: Request, response: Response, body: LogoutBody | None = None):
     # Deleting the cookie is what the browser needs; withdrawing the token is what "signed out" means.
-    # Until 1.19.0 only the first happened, so a token captured from a URL or a shared machine kept
-    # working for the rest of its thirty days after the person had, as far as they knew, signed out.
-    # It signs this account out everywhere, which is the honest reading of the button on a server
-    # where the alternative is a token nothing can take back.
+    # Until 1.19.0 only the first happened; from then until 1.38.1 it withdrew every token of the account,
+    # so signing out on the PC signed out the television too. Now it withdraws the one this browser holds.
+    # Changing the password still ends them all: that is for a device that was lost.
     user = auth.user_from_request(request)
-    if user:
-        auth.revoke_tokens(user["id"])
+    if user and not user.get("key"):
+        auth.end_session(request)
+        if body and body.device_id:
+            activity.tell("bye", user_id=user["id"], device_id=body.device_id)
     response.delete_cookie(auth.cookie_name(request), path="/", secure=request.url.scheme == "https")
     return {"ok": True}
 

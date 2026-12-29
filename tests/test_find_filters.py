@@ -253,8 +253,8 @@ for (c0, a), (c1, b), p in zip(before, after, JARVIS_OLD):
 check("the same requests without the new parameters answer exactly as before", same)
 code, caps = admin.call("GET", "/api/capabilities")
 f = (caps.get("features") or {}).get("find") or {}
-check(f"capabilities: find version 3, naming the new filters ({f.get('version')})",
-      f.get("version") == 3 and {"year_from", "year_to", "no_genre", "library", "no_library"} <= set(f.get("filters") or []))
+check(f"capabilities: find version 3 or later, naming the new filters ({f.get('version')})",
+      (f.get("version") or 0) >= 3 and {"year_from", "year_to", "no_genre", "library", "no_library"} <= set(f.get("filters") or []))
 contract = json.loads((Path(__file__).resolve().parent.parent / "server/lenta/contract/assistant.json").read_text())
 fp = next((e for e in contract.get("endpoints", []) if e.get("id") == "find"), {}).get("params", {})
 check("the contract names them too", {"year_from", "year_to", "no_genre", "library", "no_library"} <= set(fp))

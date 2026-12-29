@@ -1,17 +1,19 @@
 // TV mode: LENTA with a remote control (Samsung TV app, or a TV's web browser).
 //
 //   arrows        move between pictures, buttons and menu items (the nearest one in that direction)
-//                 the menu is reached by pressing ▲ where it sits across the top, ◀ where it runs down
-//                 the side, and you walk along it the same way round
+//                 the menu runs down the left in every theme: ◀ from the first picture reaches it, ▶ leaves it
 //   OK / Enter    open / press
-//   Back          close a menu or dialog, leave the player, go back a page; on Home, leave the app
+//   Back          close a menu or dialog, leave the player, go back to where you were on the page before;
+//                 on Home, up to the top first, and from there it asks before leaving the app
 //   ▶ ❚❚ ⏯ ⏩ ⏪ ■  play, pause, play/pause, +10 s, −10 s, stop (in the player)
 //   CH ▲ ▼       the next or previous channel, while watching live TV
 //
 // In the player: OK plays or pauses, ◀ ▶ jump 10 s, ▲ ▼ show the controls and move onto them.
 // Turned on by the LENTA TV app (?tvapp=1), by a TV browser, or by adding ?tv=1 to the address once.
 
-import { pageScrollTo, popMenu } from './ui.js';
+import { html, modal, pageScrollTo, pageY, popMenu } from './ui.js';
+import { playAt } from './player.js';
+import { firstPage, letGo, pageTurning, watchPlace } from './tv-place.js';
 
 const TV_UA = /Tizen|SMART-TV|SmartTV|Web0S|webOS|NetCast|BRAVIA|AFTS|AFTM|GoogleTV|CrKey|HbbTV/i;
 const params = new URLSearchParams(location.search);
@@ -53,7 +55,7 @@ async function stepChannel(delta) {
   if (i < 0) return;
   // Round the end, the way a television does: channel one is what follows the last one.
   const to = channelList[(i + delta + channelList.length) % channelList.length];
-  location.hash = `#/play/live/${to.id}`;
+  playAt(`#/play/live/${to.id}`);
 }
 
 function keyName(e) {
@@ -278,6 +280,7 @@ function visible(el) {
   if (el.closest('[hidden], .player.mini')) return false;
   const r = rect(el);
   if (r.width < 2 || r.height < 2) return false;
+  if (el.classList.contains('frame-link')) return true;       // a title's picture: never hidden while it has a size, and most of what is asked about
   const cs = getComputedStyle(el);
   return cs.visibility !== 'hidden' && cs.display !== 'none' && Number(cs.opacity) > 0.05;
 }
@@ -315,12 +318,22 @@ function candidates(layer, cur, dir, want) {
     }
   }
 
+  // A library's pictures are one long list, in lines of a known length: only the lines next to this one count.
+  let line = null;
+  const own = cur && cur.closest('.card'), grid = own && own.parentElement;
+  if (grid && grid.id === 'grid' && grid.dataset.cols && layer === document.body) {
+    const n = Number(grid.dataset.cols), i = [].indexOf.call(grid.children, own);
+    const from = (Math.floor(i / n) - (dir === 'up' ? 2 : 0)) * n;
+    line = new Set([].slice.call(grid.children, Math.max(0, from), (Math.floor(i / n) + (dir === 'down' ? 3 : 1)) * n));
+  }
+
   // The menu is only ever in the reckoning when the press is trying to reach it or walk along it,
   // and it is two dozen links. Asked for the page, do not measure it at all.
   return [...layer.querySelectorAll(FOCUSABLE)].filter(el => {
     if (layer === document.body && el.closest('.player, .menu, .modal-back, .sheet-back')) return false;
     if (want === 'page' && inRail(el)) return false;
     if (want === 'rail' && !inRail(el)) return false;
+    if (line && el.parentElement.parentElement === grid && !line.has(el.parentElement)) return false;
     const band = bands.length ? el.closest(BANDS) : null;
     if (band) {
       if (dead.has(band)) return false;                              // its row is nowhere near
@@ -332,8 +345,9 @@ function candidates(layer, cur, dir, want) {
 
 // A card's picture and its name link both lead to the same place: only the picture takes part.
 // Containers that are focusable only for screen readers, the row carousels' scroll arrows (the arrows on the remote
-// scroll the row) and the row titles (the libraries are in the menu on the left) stay out of the way too.
-const skip = (el) => el.matches('.card .caption a, .caption .t, .scroll-btn, .row > h2 a, main, #view, .page')
+// scroll the row), the row titles (the libraries are in the menu on the left) and the logo (Home is right under it)
+// stay out of the way too.
+const skip = (el) => el.matches('.card .caption a, .caption .t, .scroll-btn, .row > h2 a, .brand-row a, main, #view, .page')
   || (rect(el).width > window.innerWidth * 0.8 && rect(el).height > window.innerHeight * 0.6);
 const inRail = (el) => !!el.closest('.rail');
 
@@ -344,7 +358,11 @@ function best(from, list, dir, strict) {
   let pick = null, score = Infinity;
   for (const el of list) {
     if (el === from || skip(el)) continue;
-    const b = rect(el), cb = centre(b);
+    // The row of kinds on the Live TV page lies between its heading and its channels whichever column you come from,
+    // and is entered at the one that is chosen: by distance alone it could be reached only from the left-hand channels.
+    const kinds = (dir === 'up' || dir === 'down') && el.dataset.tvg !== undefined && from.dataset.tvg === undefined;
+    if (kinds && el.getAttribute('aria-pressed') !== 'true') continue;
+    const b = rect(kinds ? el.parentElement : el), cb = kinds ? { x: ca.x, y: centre(b).y } : centre(b);
     let main, cross;
     if (dir === 'right') { main = b.left - a.right; cross = Math.abs(cb.y - ca.y); if (cb.x <= ca.x + 1) continue; }
     else if (dir === 'left') { main = a.left - b.right; cross = Math.abs(cb.y - ca.y); if (cb.x >= ca.x - 1) continue; }
@@ -375,10 +393,8 @@ function focusEl(el) {
 }
 
 function showEl(el) {
-  // The menu across the top sits at the very top of the page and has nothing above it, so arriving
-  // there with the page still half scrolled leaves the banner cut through the middle with the bar
-  // lying over it. Coming back to the menu means coming back to the top.
-  if (inRail(el) && document.documentElement.classList.contains('topnav')) { pageScrollTo(0); return; }
+  if (inRail(el)) { el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); return; }
+  alongRow(el);
   // One scroll, not two. Asking for "nearest" and then measuring where that put it is a second layout
   // and a second repaint for every press; the same question can be answered before scrolling at all.
   // The band is the part of the screen that is neither under the menu nor behind the row of controls
@@ -388,6 +404,21 @@ function showEl(el) {
   // Instantly, not smoothly. A smooth scroll is an animation, and on a television it is still running
   // when the next press arrives, so the ring trails behind the button by several rows.
   el.scrollIntoView({ block: out ? 'center' : 'nearest', inline: 'nearest' });
+}
+
+// A row of pictures moves just far enough to show the whole of the one with the ring, its edge included.
+// Left to the engine, the row went to the nearest picture's edge instead, which cut the last one on the
+// screen whenever a whole number of them did not fit: always, in a themed section (1.33.0 to 1.34.0).
+function alongRow(el) {
+  const track = el.closest('.track');
+  if (!track) return;
+  const card = el.closest('.card') || el;
+  const t = track.getBoundingClientRect(), c = card.getBoundingClientRect();
+  const cs = getComputedStyle(track);
+  const left = t.left + Math.max(6, parseFloat(cs.paddingLeft) || 0);
+  const right = Math.min(t.right, window.innerWidth) - Math.max(24, parseFloat(cs.paddingRight) || 0);
+  if (c.left < left - 1) track.scrollLeft -= left - c.left;
+  else if (c.right > right + 1) track.scrollLeft += c.right - right;
 }
 
 const firstIn = (layer) => press(() => firstInNow(layer));
@@ -437,24 +468,18 @@ function runQueue() {
   scrollTo = null;
 }
 
+let leftFrom = null;             // what had the ring when ◀ went into the menu
+const inView = (el) => { const r = rect(el); return r.bottom > 0 && r.top < window.innerHeight && shown(el); };
+
 function moveNow(dir) {
   const layer = topLayer();
   let cur = document.activeElement;
   if (!cur || cur === document.body || !layer.contains(cur) || !visible(cur) || skip(cur)) { focusEl(firstIn(layer)); return; }
   let next;
-  // Which way the menu runs. Two of the themes put it as a bar across the top rather than a column
-  // down the side, and the difference is not cosmetic: on a bar you walk along it with ◀ ▶ and drop
-  // into the page with ▼, where on a column you walk it with ▲ ▼ and leave it with ▶. Assuming the
-  // column everywhere made Settings unreachable in those themes — the first ▶ in the menu jumped
-  // straight back into the page, so you could never walk along to the gear at the end of it.
-  const bar = document.documentElement.classList.contains('topnav');
   if (layer === document.body && inRail(cur)) {
-    const rail = candidates(layer, cur, dir, 'rail');
-    const page = candidates(layer, cur, dir, 'page');
-    next = bar
-      ? (dir === 'left' || dir === 'right' ? best(cur, rail, dir)
-        : dir === 'down' ? (best(cur, page, dir) || firstIn(layer)) : null)   // nothing above a top bar
-      : (dir === 'right' ? (best(cur, page, dir) || firstIn(layer)) : best(cur, rail, dir));
+    // Out of the menu is back to what you were on, if it is still in view; the nearest thing otherwise.
+    if (dir === 'right') next = leftFrom && document.contains(leftFrom) && inView(leftFrom) ? leftFrom : best(cur, candidates(layer, cur, dir, 'page'), dir) || firstIn(layer);
+    else if (dir !== 'left') next = best(cur, candidates(layer, cur, dir, 'rail'), dir);
   } else {
     let page = candidates(layer, cur, dir, 'page');
     // Settings has a second column of its own: the list of settings pages down the left. It behaves
@@ -472,7 +497,15 @@ function moveNow(dir) {
     // page and into the menu is whichever direction the menu actually lies in.
     const strict = layer === document.body && (dir === 'left' || dir === 'right') && !!cur.closest('.track');
     next = best(cur, page, dir, strict);
-    if (!next && dir === (bar ? 'up' : 'left') && layer === document.body) {
+    // ◀ is the way to the menu: from the drop-downs above a library it goes there, not slantwise to a picture below.
+    if (next && dir === 'left' && layer === document.body && !next.closest(SIDE_LIST)) {
+      const c = rect(cur), n = rect(next);
+      if (Math.min(c.bottom, n.bottom) <= Math.max(c.top, n.top)) next = null;
+    }
+    // A themed section has its words and its button left of its films, lower than they are: ◀ from the first film goes there.
+    if (!next && strict && dir === 'left') next = cur.closest('.themed')?.querySelector('.th-all');
+    if (!next && dir === 'left' && layer === document.body) {
+      leftFrom = cur;
       const rail = candidates(layer, cur, dir, 'rail');            // the item for the page you are on
       next = rail.find(el => el.matches('a.active')) || best(cur, rail, dir);
     }
@@ -521,9 +554,29 @@ function back() {
     return 'closed what was on top';
   }
   const h = location.hash.replace(/^#/, '') || '/';
-  if (h !== '/' && h !== '') { history.back(); return 'went back a page'; }
-  // On Home there is nowhere left to go but out.
-  return inTvApp() ? exitApp() : 'already on Home, and this is not the TV app';
+  if (h !== '/' && h !== '') {
+    // Opened on this page (another device sent the television here): Home is what is behind it, not the way out.
+    if (firstPage()) { location.hash = '#/'; return 'the first page: went Home'; }
+    history.back();
+    return 'went back a page';
+  }
+  // On Home: up to the top first, and only from there out, and not without asking. One press used to close the
+  // app from five rows down (1.34.0), which from a sofa is the television losing your place for you.
+  letGo();
+  const top = pageY() > 4;
+  if (top) pageScrollTo(0);
+  const start = firstIn(document.body);
+  if (top || (start && document.activeElement !== start)) { focusEl(start); return 'went to the top of Home'; }
+  if (!inTvApp()) return 'already at the top of Home, and this is not the TV app';
+  askToLeave();
+  return 'asked whether to leave';
+}
+
+function askToLeave() {
+  const m = modal(html`<h2>Leave LENTA?</h2>
+    <div class="foot"><button class="btn" data-close>Stay</button><button class="btn primary" data-leave autofocus>Leave</button></div>`);
+  m.box.classList.add('tv-leave');
+  m.box.querySelector('[data-leave]').addEventListener('click', () => { m.close(); note('back', exitApp()); });
 }
 
 // ---- player --------------------------------------------------------------------------------------
@@ -541,7 +594,8 @@ function inPlayer() { return document.querySelector('.player:not(.mini)'); }
 function showPlayerControls(p) {
   p.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
   p.classList.remove('idle');                 // now, not after the fade: the ring is going there
-  const pick = () => p.querySelector('#pplay2, #pplay, .bottom .pbtn, .pbtn') || firstIn(p);
+  // A channel that can be gone back in is steered from its bar: the ring goes there, with Back to live beside it (1.40.0).
+  const pick = () => (p.querySelector('.dock-full button.dk-live') && p.querySelector('.dock-full [data-dk="toggle"]')) || p.querySelector('#pplay2, #pplay, .bottom .pbtn, .pbtn') || firstIn(p);
   const now = pick();
   if (now) { focusEl(now); return; }
   // the controls are being drawn: try again once they are there
@@ -580,7 +634,20 @@ function onKey(e) {
     else playerKey(media);
     return;
   }
+  // The next page is on its way: a press now would move the ring on the one being left (1.35.0).
+  if (!p && pageTurning() && topLayer() === document.body && (k === 'Enter' || k.startsWith('Arrow'))) {
+    e.preventDefault(); e.stopPropagation();
+    return;
+  }
+  letGo();
   if (p && topLayer() === p) {
+    // The player is saying something and has buttons for it: the remote belongs to those.
+    const said = p.querySelector('.message .btn');
+    if (said && !(active && p.contains(active)) && (k === 'Enter' || k.startsWith('Arrow'))) {
+      e.preventDefault(); e.stopPropagation();
+      focusEl(said);
+      return;
+    }
     const onControls = active && p.contains(active) && active !== p && !p.classList.contains('idle');
     if (!onControls) {
       // the picture: OK plays/pauses, ◀ ▶ seek (the player does that), ▲ ▼ bring up the controls
@@ -607,11 +674,26 @@ function onKey(e) {
     chooseFromSelect(active);
     return;
   }
+  // A slider (the size of the pictures, a volume): ◀ ▶ move it, ▲ ▼ leave it, and at its end ◀ ▶ go on to the next thing.
+  if ((k === 'ArrowLeft' || k === 'ArrowRight') && active?.matches?.('input[type=range]') && slide(active, k === 'ArrowRight' ? 1 : -1)) {
+    e.preventDefault(); e.stopPropagation();
+    return;
+  }
   if (k.startsWith('Arrow')) {
     if (typing && (k === 'ArrowLeft' || k === 'ArrowRight') && active.value) return;              // move the caret
     e.preventDefault(); e.stopPropagation();
     move({ ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' }[k]);
   }
+}
+
+function slide(el, way) {
+  const step = Number(el.step) || 1, min = Number(el.min || 0), max = Number(el.max || 100), was = Number(el.value);
+  const to = Math.min(max, Math.max(min, was + way * step));
+  if (Math.abs(to - was) < step / 1000) return false;
+  el.value = String(Math.round(to * 1000) / 1000);
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  return true;
 }
 
 function chooseFromSelect(sel) {
@@ -651,17 +733,38 @@ function listenForForwardedKeys() {
 
 // After a page change, put the focus somewhere sensible so the remote works straight away.
 function settle() {
-  setTimeout(() => {
-    const layer = topLayer();
-    const a = document.activeElement;
-    if (a && a !== document.body && layer.contains(a) && visible(a) && !skip(a)) return;
-    focusEl(firstIn(layer));
-  }, 450);
+  setTimeout(() => { if (!pageTurning()) settleNow(); }, 450);
+}
+
+function settleNow() {
+  const layer = topLayer();
+  const a = document.activeElement;
+  // A film has just opened: the ring stays off its buttons, so that ◀ ▶ skip and OK pauses from the first
+  // press. It used to sit on "Minimize player" until the controls faded.
+  if (layer.matches('.player')) {
+    const said = layer.querySelector('.message .btn');
+    if (said && !layer.contains(a)) focusEl(said);
+    else if (a && !layer.contains(a)) a.blur();
+    return;
+  }
+  if (a && a !== document.body && layer.contains(a) && visible(a) && !skip(a)) return;
+  focusEl(firstIn(layer));
+}
+/** A page has just been drawn, and nothing on it has the ring yet. */
+export function placeRing() {
+  if (topLayer() !== document.body) return;
+  // Settings: stay on the page of settings that was just chosen, rather than back on the first in the list.
+  const chosen = document.querySelector(`${SIDE_LIST} a.active`);
+  if (chosen && visible(chosen) && (document.activeElement === document.body || document.activeElement.matches('#view, .page'))) focusEl(chosen);
+  else settleNow();
 }
 
 export function initTv() {
   if (!tvMode()) return;
   document.documentElement.classList.add('tv');
+  watchPlace(settleNow);
+  // The menu is a strip of pictures until the ring goes into it, and says what they are while it is there.
+  document.addEventListener('focusin', (e) => document.documentElement.classList.toggle('menu-open', !!e.target.closest?.('.rail')));
   wireHardwareKeys();
   listenForForwardedKeys();
   // ?keys=1 on the address, or the switch in Settings › LENTA app for a set with no address bar.

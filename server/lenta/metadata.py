@@ -642,6 +642,12 @@ def match_item(item_id: int, tmdb: TMDB | None = None, tmdb_id: int | None = Non
             apply_show_children(tmdb, item_id, data)
         log.info("Matched %s '%s' -> TMDB %s%s '%s'", kind, item["title"], "tv/" if use_tv else "", tmdb_id,
                  data["title"])
+        if use_tv == (kind == "show"):           # an Out Now title that has just arrived (1.28.0)
+            try:
+                from . import outnow
+                outnow.carry_over(item_id)
+            except Exception as exc:              # noqa: BLE001 — never let Out Now stop a match
+                log.warning("Out Now carry-over for '%s' failed: %s", item["title"], exc)
         return True
     except TMDBError as exc:
         log.warning("Metadata for '%s' failed: %s", item["title"], exc)

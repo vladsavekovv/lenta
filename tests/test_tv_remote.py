@@ -274,7 +274,7 @@ if sync_playwright:
                 page.wait_for_timeout(110)
             return False
 
-        for theme in ("netflix", "projector"):          # one of each kind of menu
+        for theme in ("netflix", "projector"):          # a bar across the top on a computer, and a column
             page.evaluate("""async (t) => { await fetch('/api/me/prefs', { method: 'PUT',
                 credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ theme: t }) }); }""", theme)
@@ -311,8 +311,9 @@ if sync_playwright:
         page.reload(wait_until="domcontentloaded")      # a goto that only changes the hash does not reload
         page.wait_for_selector(".card", timeout=30000)
         page.wait_for_timeout(2500)
-        check("there is a library to try this on, with the menu across the top",
-              bool(lib) and page.evaluate("document.documentElement.classList.contains('topnav')"))
+        # 1.35.0: on a television the menu runs down the left in this theme too, one ◀ away from any row.
+        check("there is a library to try this on, with the menu down the left",
+              bool(lib) and page.evaluate("!document.documentElement.classList.contains('topnav')"))
 
         def in_rail():
             return page.evaluate("!!document.activeElement?.closest('.rail')")
@@ -327,10 +328,13 @@ if sync_playwright:
             for _ in range(6):
                 page.keyboard.press("ArrowUp")
                 page.wait_for_timeout(320)
+                if page.evaluate("document.activeElement?.tagName") == "SELECT":     # a drop-down lets go of the arrows
+                    page.keyboard.press("ArrowLeft")
+                    page.wait_for_timeout(320)
                 seen.append("menu" if in_rail() else page.evaluate("document.activeElement?.tagName || ''"))
                 if in_rail():
                     break
-            check(f"from a picture, ▲ reaches the menu past the drop-downs: {' > '.join(seen)}", in_rail())
+            check(f"from a picture, ▲ and ◀ reach the menu past the drop-downs: {' > '.join(seen)}", in_rail())
 
             # and the drop-down is still usable with nothing but a remote
             page.evaluate("document.querySelector('.page-head select')?.focus()")
@@ -384,15 +388,11 @@ if sync_playwright:
             page.wait_for_timeout(300)
         down = page.evaluate("Math.round((document.scrollingElement || document.documentElement).scrollTop)")
         check(f"five rows down the page has scrolled ({down}px)", down > 400)
-        for _ in range(10):
-            page.keyboard.press("ArrowUp")
-            page.wait_for_timeout(300)
-            if in_rail():
-                break
-        check("▲ gets back to the menu from down the page", in_rail())
-        check(f"and the page comes back to the top with it "
-              f"({page.evaluate('Math.round((document.scrollingElement||document.documentElement).scrollTop)')}px)",
-              page.evaluate("Math.round((document.scrollingElement||document.documentElement).scrollTop)") == 0)
+        page.keyboard.press("ArrowLeft")
+        page.wait_for_timeout(300)
+        check("one ◀ gets to the menu from down the page", in_rail())
+        now = page.evaluate("Math.round((document.scrollingElement||document.documentElement).scrollTop)")
+        check(f"and the page stays where it was ({now}px)", now == down)
 
         page.evaluate("""async () => { await fetch('/api/me/prefs', { method: 'PUT',
             credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
@@ -515,7 +515,7 @@ if sync_playwright:
               page.evaluate("(() => { const b = document.querySelector('#p-keywatch-box');"
                             "  return !!b && !b.hidden; })()"))
         check("and starts unticked", page.evaluate("!document.querySelector('#p-keywatch').checked"))
-        page.evaluate("document.querySelector('#p-keywatch').click()")
+        page.evaluate("(() => { document.querySelector('#p-keywatch').click(); document.querySelector('#lay-save').click(); })()")   # 1.35.1: saved with Save
         page.wait_for_timeout(1800)
         saved = page.evaluate("(async () => { const r = await fetch('/api/auth/me',"
                               " { credentials: 'same-origin' }); return (await r.json()).prefs.tv_key_watch; })()")
@@ -547,7 +547,7 @@ if sync_playwright:
         check("the switch for it is in Settings › LENTA app on a television",
               page.evaluate("(() => { const b = document.querySelector('#p-keywatch-box');"
                             "  return !!b && !b.hidden; })()"))
-        page.evaluate("document.querySelector('#p-keywatch').click()")
+        page.evaluate("(() => { document.querySelector('#p-keywatch').click(); document.querySelector('#lay-save').click(); })()")   # 1.35.1: saved with Save
         page.wait_for_timeout(500)
         check("turning it on shows the panel at once", page.evaluate("!!document.getElementById('lenta-keys')"))
         page.evaluate("location.hash = '#/'")
@@ -556,7 +556,7 @@ if sync_playwright:
               page.evaluate("!!document.getElementById('lenta-keys')"))
         page.evaluate("location.hash = '#/settings/app'")
         page.wait_for_timeout(1800)
-        page.evaluate("document.querySelector('#p-keywatch').click()")
+        page.evaluate("(() => { document.querySelector('#p-keywatch').click(); document.querySelector('#lay-save').click(); })()")   # 1.35.1: saved with Save
         page.wait_for_timeout(400)
         check("and off again", page.evaluate("!document.getElementById('lenta-keys')"))
         # Samsung's Back key, as the set sends it.

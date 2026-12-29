@@ -5,7 +5,9 @@ import sqlite3
 import threading
 import time
 from contextlib import contextmanager
+from urllib.parse import quote
 
+from . import storage
 from .config import DB_PATH
 
 log = logging.getLogger("lenta.db")
@@ -29,10 +31,16 @@ CREATE TABLE IF NOT EXISTS users (
     all_libraries INTEGER NOT NULL DEFAULT 1,
     color         TEXT,
     created_at    REAL,
-    -- Bumped to invalidate every session token this account has already been issued: signing out,
-    -- changing the password, an administrator resetting it. A token carries the epoch it was made
+    -- Bumped to invalidate every session token this account has already been issued: changing
+    -- the password, an administrator resetting it. Signing out ends one session only: signed_out. A token carries the epoch it was made
     -- under and is refused once the two disagree. See auth.issue_token / auth.user_from_request.
     token_epoch   INTEGER NOT NULL DEFAULT 0
+);
+
+-- Sessions somebody signed out of, each on its own (1.38.2), until they would have run out anyway.
+CREATE TABLE IF NOT EXISTS signed_out (
+    session TEXT PRIMARY KEY,
+    until   REAL NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS libraries (
@@ -87,6 +95,7 @@ CREATE TABLE IF NOT EXISTS items (
 CREATE INDEX IF NOT EXISTS idx_items_lib_kind ON items(library_id, kind);
 CREATE INDEX IF NOT EXISTS idx_items_parent ON items(parent_id);
 CREATE INDEX IF NOT EXISTS idx_items_added ON items(added_at);
+CREATE INDEX IF NOT EXISTS idx_items_updated ON items(updated_at);   -- search.py asks for the newest change on every search
 
 CREATE TABLE IF NOT EXISTS files (
     id          INTEGER PRIMARY KEY,
@@ -121,6 +130,15 @@ CREATE TABLE IF NOT EXISTS watch_state (
     duration   REAL,
     completed  INTEGER NOT NULL DEFAULT 0,
     play_count INTEGER NOT NULL DEFAULT 0,
+    updated_at REAL,
+    PRIMARY KEY (user_id, item_id)
+);
+
+CREATE TABLE IF NOT EXISTS track_choice (      -- what somebody picked by hand for a title (1.39.0)
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    item_id    INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    audio      TEXT,                    -- JSON: what the soundtrack is, not only where it lies; a show's holds for its episodes
+    file_id    INTEGER,                 -- which version, for a title kept twice
     updated_at REAL,
     PRIMARY KEY (user_id, item_id)
 );
@@ -214,6 +232,52 @@ CREATE TABLE IF NOT EXISTS tv_programmes (
 
 CREATE INDEX IF NOT EXISTS idx_tv_programmes_when ON tv_programmes(source_id, uid, start);
 CREATE INDEX IF NOT EXISTS idx_tv_programmes_stop ON tv_programmes(stop);
+
+CREATE TABLE IF NOT EXISTS outnow_titles (     -- Out Now: the month's new films and series (TMDB), refreshed daily
+    kind           TEXT NOT NULL,              -- movie | show
+    tmdb_id        INTEGER NOT NULL,
+    title          TEXT NOT NULL DEFAULT '',
+    original_title TEXT NOT NULL DEFAULT '',
+    year           INTEGER,
+    release_date   TEXT NOT NULL DEFAULT '',   -- earliest release; for a series, the premiere or the new season
+    reason         TEXT NOT NULL DEFAULT 'premiere',   -- premiere | season
+    season         INTEGER,
+    poster         TEXT NOT NULL DEFAULT '',
+    backdrop       TEXT NOT NULL DEFAULT '',
+    overview       TEXT NOT NULL DEFAULT '',
+    rating         REAL,
+    votes          INTEGER NOT NULL DEFAULT 0,
+    popularity     REAL NOT NULL DEFAULT 0,
+    language       TEXT NOT NULL DEFAULT '',
+    genres         TEXT NOT NULL DEFAULT '[]',
+    fetched_at     REAL NOT NULL DEFAULT 0,
+    imdb_id        TEXT,                       -- 1.29.0: TMDB's external id, for a link that is not a guess
+    imdb_at        REAL,
+    countries      TEXT,                       -- 1.32.0: TMDB origin_country, JSON list; NULL = not yet known
+    PRIMARY KEY (kind, tmdb_id)
+);
+
+CREATE TABLE IF NOT EXISTS outnow_edits (      -- 1.28.0: an Out Now title edited by hand; carried to the item on arrival
+    kind       TEXT NOT NULL,
+    tmdb_id    INTEGER NOT NULL,
+    vals       TEXT NOT NULL DEFAULT '{}',     -- only the fields locked in the editor
+    locked     TEXT NOT NULL DEFAULT '[]',
+    art        TEXT NOT NULL DEFAULT '{}',     -- poster / backdrop / logo refs chosen by hand
+    extra      TEXT NOT NULL DEFAULT '{}',     -- trailer choice
+    match      TEXT,                           -- Fix match: {"kind", "tmdb_id", "data"}
+    updated_at REAL,
+    PRIMARY KEY (kind, tmdb_id)
+);
+
+CREATE TABLE IF NOT EXISTS outnow_marks (      -- 1.28.0: My list and Watched on titles not on the server
+    user_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind      TEXT NOT NULL,
+    tmdb_id   INTEGER NOT NULL,
+    watchlist INTEGER NOT NULL DEFAULT 0,
+    watched   INTEGER NOT NULL DEFAULT 0,
+    at        REAL,
+    PRIMARY KEY (user_id, kind, tmdb_id)
+);
 
 CREATE TABLE IF NOT EXISTS stream_providers (  -- streaming services available here (TMDB, data by JustWatch)
     provider_id INTEGER PRIMARY KEY,
@@ -349,8 +413,11 @@ _local = threading.local()
 _init_lock = threading.Lock()
 
 
-def _connect() -> sqlite3.Connection:
-    con = sqlite3.connect(DB_PATH, timeout=30, check_same_thread=False)
+def _connect(create: bool = False) -> sqlite3.Connection:
+    # Only init_db may make the file. Anywhere else a missing one means its disk is away, and an empty library begun in
+    # its place would be worse than an error (1.38.5).
+    con = sqlite3.connect(f"file:{quote(str(DB_PATH))}?mode={'rwc' if create else 'rw'}", uri=True, timeout=30,
+                          check_same_thread=False)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys = ON")
     con.execute("PRAGMA busy_timeout = 30000")
@@ -359,7 +426,7 @@ def _connect() -> sqlite3.Connection:
 
 def init_db() -> None:
     with _init_lock:
-        con = _connect()
+        con = _connect(create=True)
         con.execute("PRAGMA journal_mode = WAL")
         con.executescript(SCHEMA)
         # 1.9.1: what language a title was made in, so rows can leave some out. The table is created by
@@ -372,12 +439,22 @@ def init_db() -> None:
         ac = {r[1] for r in con.execute("PRAGMA table_info(stream_art)")}
         if ac and "backdrop_ref" not in ac:  # 1.9.5: a picture chosen per shape, not one for both
             con.execute("ALTER TABLE stream_art ADD COLUMN backdrop_ref TEXT NOT NULL DEFAULT ''")
+        # 1.29.0: Out Now keeps each title's IMDb id (asked for by Jarvis, for a link to IMDb).
+        oc = {r[1] for r in con.execute("PRAGMA table_info(outnow_titles)")}
+        for col, typ in (("imdb_id", "TEXT"), ("imdb_at", "REAL"), ("countries", "TEXT")):
+            if oc and col not in oc:
+                con.execute(f"ALTER TABLE outnow_titles ADD COLUMN {col} {typ}")
         cols = {r[1] for r in con.execute("PRAGMA table_info(libraries)")}
         if "scan_report" not in cols:   # outcome of the last scan: counts, skipped files, errors (JSON)
             con.execute("ALTER TABLE libraries ADD COLUMN scan_report TEXT")
         if "position" not in cols:      # order in the menu and on Home, set by dragging in the menu
             con.execute("ALTER TABLE libraries ADD COLUMN position INTEGER")
         con.execute("UPDATE libraries SET position = id WHERE position IS NULL")
+        # 1.26.13: which of the account's devices last played a title — its name as set on that device
+        # (Settings › Media pages), for the history Jarvis reads. NULL for everything watched before.
+        wc = {r[1] for r in con.execute("PRAGMA table_info(watch_state)")}
+        if wc and "device" not in wc:
+            con.execute("ALTER TABLE watch_state ADD COLUMN device TEXT")
         # 1.18.0: how hard a file is to decode, not just which codec it is. A television stalls rather
         # than erroring above its ceiling, so these are what keep a file off a set that cannot take it.
         # Existing rows are left NULL and filled by the next scan; a NULL is read as "unknown", which
@@ -436,18 +513,94 @@ def init_db() -> None:
         con.close()
 
 
+# Every connection this process has open, and which of them are in use right now. When the storage goes away they are all
+# dead, and SQLite shares what it knows of the file between them: a new one opened while an old one lives inherits the
+# damage. So they go together (1.38.5).
+_open: dict[int, sqlite3.Connection] = {}
+_busy: set[int] = set()
+_open_lock = threading.Lock()
+_age = 0
+
+
+def _drop_connections() -> None:
+    global _age
+    with _open_lock:
+        _age += 1
+        for i in [i for i in _open if i not in _busy]:      # the busy ones are closed by whoever has them
+            _close(_open.pop(i))
+
+
+def _close(con: sqlite3.Connection) -> None:
+    try:
+        con.close()
+    except sqlite3.Error:
+        pass
+
+
+def _mine() -> sqlite3.Connection:
+    con = getattr(_local, "con", None)
+    with _open_lock:
+        if con is not None and _local.age == _age and id(con) in _open:
+            _busy.add(id(con))
+            return con
+        if con is not None:
+            _open.pop(id(con), None)
+            _close(con)
+        _local.con = None
+        age = _age
+    con = _connect()
+    with _open_lock:
+        _open[id(con)] = con
+        _busy.add(id(con))
+    _local.con, _local.age = con, age
+    if getattr(_local, "end", None) is None:
+        _local.end = _ThreadEnd()
+    _local.end.con = con
+    return con
+
+
+class _ThreadEnd:
+    """Goes away with its thread, and takes the thread's connection off the list."""
+    con = None
+
+    def __del__(self):
+        if self.con is not None and _open.pop(id(self.con), None) is not None:
+            _close(self.con)
+
+
 @contextmanager
 def db():
     """One connection per thread, reused; commits on success."""
-    con = getattr(_local, "con", None)
-    if con is None:
-        con = _local.con = _connect()
+    depth = getattr(_local, "depth", 0)
+    try:
+        con = _local.con if depth else _mine()
+    except sqlite3.Error as exc:
+        if storage.is_away(exc):
+            storage.failed(exc)
+            _drop_connections()
+        raise
+    _local.depth = depth + 1
     try:
         yield con
         con.commit()
-    except Exception:
-        con.rollback()
+    except Exception as exc:
+        try:
+            con.rollback()
+        except sqlite3.Error as also:
+            exc = also if storage.is_away(also) else exc
+        if storage.is_away(exc) and isinstance(exc, sqlite3.Error):
+            storage.failed(exc)
+            _drop_connections()
         raise
+    finally:
+        _local.depth = depth
+        if not depth:
+            with _open_lock:
+                _busy.discard(id(con))
+                if _local.age != _age:
+                    _open.pop(id(con), None)
+                    _close(con)
+                    _local.con = None
 
 
 def get_setting(key: str) -> str:

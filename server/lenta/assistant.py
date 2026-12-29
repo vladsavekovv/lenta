@@ -53,7 +53,8 @@ admin = APIRouter(prefix="/api/admin", dependencies=[Depends(auth.admin_user)])
 CONTRACT_FILE = Path(__file__).parent / "contract" / "assistant.json"
 CONTRACT = 1                     # raised only when something Jarvis reads is removed or renamed
 
-SCOPES = ("watch", "titles", "library", "admin")
+SCOPES = ("watch", "titles", "library", "activity", "admin")
+ADMINS_ONLY = ("activity", "admin")          # rights over other people: only on an administrator's account
 DEFAULT_SCOPES = ("watch", "library")
 NAME_MAX = 40
 
@@ -67,8 +68,10 @@ ALLOW = {
     ],
     "watch": [
         ("GET", r"/api/find"), ("GET", r"/api/now-playing"), ("GET", rf"/api/items/{_ID}/playable"),
+        ("GET", r"/api/history"), ("GET", r"/api/outnow"),
         ("POST", rf"/api/players/{_DEV}/command"), ("GET", r"/api/libraries"),
         ("GET", r"/api/livetv/channels"), ("GET", r"/api/livetv/epg"), ("GET", r"/api/livetv/epg/now"),
+        ("GET", r"/api/livetv/guide/search"), ("GET", r"/api/livetv/seats"),
         ("GET", rf"/api/livetv/channels/{_ID}/logo"),
     ],
     "titles": [
@@ -77,10 +80,13 @@ ALLOW = {
         ("GET", rf"/api/libraries/{_ID}/(items|genres|genre-tiles)"),
         ("GET", r"/api/home"), ("GET", r"/api/home/banner"), ("GET", r"/api/people"),
         ("GET", r"/api/watchlist"), ("GET", r"/api/pick"), ("GET", r"/api/img/[A-Za-z0-9_-]+/[^/]+"),
-        ("GET", rf"/api/photos/{_ID}/(thumb|full)"),
+        ("GET", rf"/api/photos/{_ID}/(thumb|full)"), ("GET", rf"/api/outnow/(movie|show)/{_ID}"),
     ],
     "library": [
         ("POST", rf"/api/items/{_ID}/(watched|watchlist)"),
+    ],
+    "activity": [   # 1.38.0: what every user watched, and the assistants' own usage. Reading only.
+        ("GET", r"/api/activity/(summary|history|now|assistants)"),
     ],
     "admin": [
         ("GET", r"/api/health"), ("POST", r"/api/admin/scan"), ("POST", rf"/api/admin/libraries/{_ID}/scan"),
@@ -93,7 +99,7 @@ _COMPILED = {s: [(m, re.compile(p)) for m, p in rules] for s, rules in ALLOW.ite
 def allowed(method: str, path: str, scopes: list[str], is_admin: bool) -> bool:
     method = "GET" if method == "HEAD" else method
     for scope in (None, *scopes):
-        if scope == "admin" and not is_admin:
+        if scope in ADMINS_ONLY and not is_admin:
             continue
         for m, rx in _COMPILED.get(scope, []):
             if m == method and rx.fullmatch(path):
@@ -193,6 +199,11 @@ def make_key(body: NewKey, user: dict = Depends(auth.current_user)):
                           "VALUES(?, ?, ?, ?, ?, ?, ?)",
                           (owner, name, _hash(key), key[:8], json.dumps(scopes), now, expires))
         row = con.execute(_KEY_SELECT + " WHERE k.id = ?", (cur.lastrowid,)).fetchone()
+    # 1.30.0: SQLite hands a withdrawn key's id to the next new key, and the once-a-minute "last used"
+    # throttle is keyed by id — so a new key could inherit a withdrawn one's minute and show "never
+    # used" after it had been. A new key starts with no throttle of its own.
+    with _used_lock:
+        _used.pop(row["id"], None)
     # The only time the key itself is ever said. It is not logged and cannot be read back.
     return {**_key_out(row), "key": key}
 
@@ -217,6 +228,8 @@ def change_key(key_id: int, body: KeyChange):
 def withdraw_key(key_id: int):
     with db() as con:
         gone = con.execute("DELETE FROM assistant_keys WHERE id = ?", (key_id,)).rowcount
+    with _used_lock:
+        _used.pop(key_id, None)
     if not gone:
         raise HTTPException(404, "No such key")
     return {"ok": True}
@@ -266,6 +279,9 @@ def channel_names(ids) -> dict[int, str]:
 
 # ---------------------------------------------------------------- capabilities and contract
 
+# Link parameters `#/library/<id>` reads (web/js/views.js `library()`); test_web_links.py holds the two together.
+WEB_LINK_LIBRARY = ("sort", "genre", "filter", "year_from", "year_to", "added_days")
+
 @router.get("/capabilities")
 def capabilities(user: dict = Depends(auth.current_user)):
     """What this LENTA can do for the caller. A feature missing from `features` is not available — on
@@ -281,18 +297,75 @@ def capabilities(user: dict = Depends(auth.current_user)):
     except HTTPException:
         live = False
     f: dict = {}
+    if "activity" in scopes and user["is_admin"]:
+        from .api_activity import KINDS, RANGES
+        f["activity"] = {"version": 1, "ranges": list(RANGES), "kinds": list(KINDS), "recorded_since": round(float(get_setting("activity_since") or 0)) or None}
     if "watch" in scopes:
-        f["find"] = {"version": 3, "kinds": ["film", "show", "any", "photos", "channel"],
-                     "filters": ["genre", "no_genre", "year_from", "year_to", "library", "no_library",
-                                 "unwatched", "exclude"]}
+        # version 5 (1.26.10): a name said in Bulgarian sounds („Биг Бенг Теори") is found by sound when
+        # nothing matched as written, and the answer's `by_sound` says so. `sound` lists the languages.
+        f["find"] = {"version": 5, "kinds": ["film", "show", "any", "photos", "channel"],
+                     "filters": ["genre", "no_genre", "year_from", "year_to", "added_days", "library",
+                                 "no_library", "unwatched", "exclude"], "sound": ["bg"]}
+        if live:
+            f["find"]["channel_sound"] = ["bg"]        # 1.37.0: channels too, „Макс Спорт едно" for Max Sport 1 HD
+        # 1.26.13 — what the account watched, newest first: ids, progress, when, on which device. Titles
+        # only with a `titles` key. Raw data; whoever asks draws it (no embedded panels — Vlad, 17 Nov).
+        f["history"] = {"version": 1, "kinds": ["any", "film", "show"], "limit_max": 50, "device": True}
+        # 1.26.4 — the parameters LENTA's own pages take from a link, so a program opening one knows
+        # what this LENTA will narrow by rather than finding out from what the page shows.
+        # version 3 (1.27.1): Out Now's two pages, outnow and outnow_title.
+        # version 4 (1.29.0): outnow reads when (out | soon), genre and sort as well as kind.
+        # version 5 (1.32.0): and country (a code, or europe / america).
+        f["web_links"] = {"version": 5, **{k: list(v) for k, v in players.page_routes().items()
+                                              if k != "activity" or "activity" in f}}
+        # 1.27.1 — Out Now: the month's new films and series this server has not got (TMDB). Ids, dates
+        # and reasons with `watch`; titles, pictures and one title's details only with `titles`.
+        from . import outnow
+        # version 2 (1.29.0): `when=soon` — the coming year, most anticipated first, each with its rank;
+        # `genre=` (one or more, any matches; an unknown name is a 400 listing the known ones) and the
+        # genre names here; `genres` and `imdb_id` on every title for a titles key; `limit` and `sort`.
+        # version 3 (1.30.0): `q=` finds a title by name across both lists (when=any); one title by
+        # tmdb_id answers for ANY film or series, on a list or not, with date_checked_at, local_release
+        # (this server's region), on_server/item_id and listed. Read only: nothing a key asks is stored.
+        from . import streaming
+        # version 4 (1.32.0): only titles from the USA, Canada and Europe are fetched at all; `country=`
+        # narrows to one or more (codes, or the groups europe / america), and a titles key sees each
+        # title's `countries`.
+        f["out_now"] = {"version": 4, "search": True, "lookup": True, "region": streaming.region(),
+                        "countries": sorted(outnow.COUNTRIES), "country_groups": {k: list(v) for k, v in outnow.GROUPS.items()},
+                        "kinds": ["any", "movie", "show"], "when": list(outnow.WHEN) + [outnow.ANY],
+                        "days_max": outnow.WINDOW_DAYS, "soon_days_max": outnow.SOON_DAYS,
+                        "sorts": list(outnow.SORTS), "default_sort": dict(outnow.DEFAULT_SORT),
+                        "filters": ["kind", "when", "days", "genre", "year", "sort", "limit", "q", "country"],
+                        "genres": outnow.known_genres(), "limit_max": 200,
+                        "titles": "titles" in scopes, "details": "titles" in scopes}
         f["now_playing"] = 1
-        f["players"] = {"version": 2, "actions": list(players.ACTIONS)}
+        # version 3 (1.26.5): `open` takes a LENTA page as well, shown on whichever device it is sent to.
+        # version 4 (1.26.6): `subtitles` may search online for a language the film has not got.
+        # version 5 (1.26.8): subtitles search "next" / "previous", and `choose` an earlier download by number.
+        # version 6 (1.26.12): a failed command always carries a reason — two new ones, not_playing and error.
+        # version 7 (1.26.14): `play` (and `open` of the film already there) answers done only when the
+        # picture moves; otherwise failed with reason `stalled`. A device reports `playing` only while
+        # its position moves.
+        f["players"] = {"version": 7, "actions": list(players.ACTIONS),
+                        "open": ["item_id", "channel_id", "page"],
+                        "subtitles": {"search": list(players.SEARCHES), "choose": players.CHOOSE_MAX},
+                        "reasons": list(players.REASONS)}
+        if live:
+            f["players"]["confirm"] = ["channel_id"]   # 1.37.0: open + confirm answers when the channel plays, or says why not
         f["events"] = {"version": 1, "types": events_types(scopes, admin_ok)}
         if live:
             f["live_tv"] = 1
+            # 1.37.0
+            from . import tvfind
+            f["guide_search"] = {"version": 1, "hours_max": tvfind.HOURS_MAX, "limit_max": tvfind.LIMIT_MAX, "words_max": tvfind.WORDS_MAX}
+            f["live_seats"] = 1
     if "titles" in scopes:
         f["titles"] = 1
-        f["browse"] = 1
+        # version 2 (1.33.0): /api/search forgives spelling and word order and knows people, genres, years and
+        # topics. Every field it had is as it was; `corrected`, `top`, `match`, `total`, `kinds` and `channels`
+        # are new beside them, and so are the optional `kind`, `genre`, `unwatched` and `limit`.
+        f["browse"] = 2
     if "library" in scopes:
         f["library_marks"] = 1
     if admin_ok:

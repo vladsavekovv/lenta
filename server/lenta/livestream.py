@@ -30,16 +30,22 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import dvb, epg, logs
+from . import dvb, epg, iptv, logs
 from .config import DEV_VP9, FFMPEG, TRANSCODE_DIR
 from .db import db, get_setting
-from .transcode import hw
+from .transcode import _readrate_supported, hw
 
 log = logs.get("livestream")
 
 
 class LiveError(Exception):
-    """Something the viewer should be told in plain words, not a stack trace."""
+    """Something the viewer should be told in plain words, not a stack trace. `reason` is the same in one word, for a
+    program: seats_full, scanning or not_started (1.37.0)."""
+
+    def __init__(self, words: str, reason: str = "not_started"):
+        super().__init__(words)
+        self.reason = reason
+
 
 LIVE_DIR = TRANSCODE_DIR / "live"
 # How long a channel takes to appear is mostly this number times the one below it: nothing can play
@@ -48,6 +54,9 @@ LIVE_DIR = TRANSCODE_DIR / "live"
 # broadcaster sends, so a channel with a two-second GOP still gets two-second segments and simply
 # gains nothing here. Re-encoded channels are told to put a keyframe exactly one second apart.
 SEGMENT_SECONDS = 1
+FIRST_SECONDS = 0.5          # … and twice as often while a channel is starting: the first piece is there in half the time
+FIRST_FOR = 13               # for this long, which is a little more than the list that begins with them
+LEAST = 1.5                  # seconds of the channel in hand before a player is sent to it
 WINDOW = 24                  # segments kept on disk — still about 24 seconds of catch-up
 VIEWER_TIMEOUT = 40          # a player that stops asking for segments has gone away
 # Going back to a channel you were just watching should be instant, so a channel is not torn down when
@@ -57,6 +66,16 @@ VIEWER_TIMEOUT = 40          # a player that stops asking for segments has gone 
 # CACHE_IDLE, but it is always dropped the moment somebody wants its input for a channel to actually watch.
 CACHE_IDLE = 30 * 60         # how long a channel nobody is watching is kept ready to return to
 CACHE_MAX = 5                # how many may be kept warm at once, inputs permitting
+# A channel from the internet is let go almost at once: staying on it would tell the provider somebody is still watching,
+# and would hold the one place its list gives. Long enough for a page that is loaded again, no longer.
+NET_IDLE = 10
+# Watching back (1.40.0). The past is taken in as fast as it is watched, with this much in hand; a stream of it ends at BACK_LONG
+# and the player asks for the next, so that an evening does not fill the disk.
+BACK_AHEAD = 30
+BACK_LONG = 2 * 3600
+BACK_SEGMENT = 2
+BACK_STEP = 3                # how many pieces of the past a player that reads the list by itself is shown beyond the last it took
+NET_STEADY = 120             # a channel that has run this long has earned its restarts back
 CACHE_DEAD = 6               # keeper rounds a warm channel may write nothing before it is not worth keeping
 MAX_RESTARTS = 5             # how often to pick the converter up before admitting the channel is broken
 START_TIMEOUT = 25           # copying: the first segments should appear almost at once
@@ -100,9 +119,18 @@ class Feed:
     stalled: int = 0
     restarts: int = 0
     cmd: list = field(default_factory=list)      # kept so the converter can be started again
+    net: dict = field(default_factory=dict)      # a channel from the internet: its source and uid. A tuner's has none
+    seat: str = ""                               # which of the provider's addresses it is watched with
+    restarting: bool = False                     # between two converters: not running, and not broken either
+    since: float = 0.0                           # when this converter was started
 
     def alive(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
+
+    @property
+    def past(self) -> dict | None:
+        """Set when this is not the channel now but the channel from some moment on: `at`, and `done` once it is all there."""
+        return self.net.get("past")
 
     def info(self, *, admin: bool = True) -> dict:
         """What this feed is doing. `admin=False` leaves out the two things a viewer must not be told:
@@ -110,15 +138,16 @@ class Feed:
         only thing standing between somebody else and this stream (see `known_viewer`)."""
         return {**({"id": self.id, "device": self.device} if admin else {}),
                 "channel_id": self.channel_id, "name": self.name, "number": self.number,
-                "input": f"{self.adapter}.{self.index}",
+                "input": "internet" if self.net else f"{self.adapter}.{self.index}",
                 "frequency": self.frequency, "viewers": len(self.viewers), "mode": self.mode,
                 "video": self.video, "audio": self.audio, "running": self.alive(),
+                "from": round(self.past["at"]) if self.past else None,
                 "created": self.created, "error": self.error, "segments": self.segments,
                 "seconds": round(time.time() - self.created, 1),
                 # Kept ready to go back to, rather than being watched by anybody right now.
                 "warm": not self.viewers and bool(self.last_empty),
                 "idle": round(time.time() - self.last_empty) if not self.viewers and self.last_empty else 0,
-                "keeps_for": CACHE_IDLE}
+                "keeps_for": NET_IDLE if self.net else CACHE_IDLE}
 
     def say(self, line: str) -> None:
         """A line for the diagnostic, kept short — this is what gets sent when a channel misbehaves.
@@ -128,6 +157,8 @@ class Feed:
         that are slow to come round, or a converter that is simply waiting for enough picture. The
         stopwatch says which one, without having to add a timer to each step in turn.
         """
+        if self.net:
+            line = iptv.mask(line)           # the address of the channel is the subscription: it goes in no log and on no page
         self.notes.append(f"{time.strftime('%H:%M:%S')}  +{time.monotonic() - self.t0:5.1f}s  {line}")
         del self.notes[:-200]
 
@@ -141,7 +172,7 @@ def active() -> list[Feed]:
 def busy_devices() -> set[str]:
     """Sticks that must not be scanned: a scan would retune the input out from under a viewer."""
     with _lock:
-        return {f.device for f in _feeds.values()}
+        return {f.device for f in _feeds.values() if not f.net}
 
 
 def feed(fid: str) -> Feed | None:
@@ -176,7 +207,7 @@ def _free_input(channel_device: str | None) -> dvb.Frontend | None:
         if got is not None:
             return got
     with _lock:
-        warm = sorted((f for f in _feeds.values() if not f.viewers and f.last_empty),
+        warm = sorted((f for f in _feeds.values() if not f.viewers and f.last_empty and not f.net),
                       key=lambda f: f.last_empty)
     if not warm:
         return None
@@ -212,6 +243,8 @@ def reserve_input(device: str | None, claim) -> dvb.Frontend | None:
 def watch(channel: dict, *, scanning: set[str] | None = None) -> tuple[Feed, str]:
     """Start watching, or join what is already on. Returns the feed and this viewer's token."""
     tune = channel.get("tune") or {}
+    if channel.get("source_kind", "tuner") != "tuner":
+        return _watch_net(channel)
     service_id = tune.get("service_id")
     frequency = tune.get("frequency")
     if not service_id or not frequency:
@@ -228,14 +261,14 @@ def watch(channel: dict, *, scanning: set[str] | None = None) -> tuple[Feed, str
 
     device = (channel.get("source_config") or {}).get("device")
     if scanning and device in scanning:
-        raise LiveError("That tuner is being scanned at the moment. Stop the scan and try again.")
+        raise LiveError("That tuner is being scanned at the moment. Stop the scan and try again.", "scanning")
 
     fe = _free_input(device)
     if fe is None:
         with _lock:
             on = ", ".join(sorted(f.name for f in _feeds.values()))
         raise LiveError(f"Every tuner input is in use ({on}). Stop watching one of those first."
-                        if on else "No tuner input is free.")
+                        if on else "No tuner input is free.", "seats_full")
 
     fid = secrets.token_urlsafe(9)
     out = LIVE_DIR / fid
@@ -270,6 +303,317 @@ def watch(channel: dict, *, scanning: set[str] | None = None) -> tuple[Feed, str
         # the guide was being read at the time rather than a matter of opinion.
         f.say("also reading the programme guide for this multiplex on a filter of its own")
     return f, token
+
+
+# ---------------------------------------------------------------- a channel from the internet (1.36.0)
+_opening = threading.Lock()          # one at a time: two devices asking for one channel together must end up on one stream
+
+
+def _join(channel_id: int) -> tuple[Feed, str] | None:
+    with _lock:
+        for f in _feeds.values():
+            if f.channel_id == channel_id and not f.past and not f.stopping and (f.alive() or f.restarting):
+                token = secrets.token_urlsafe(8)
+                f.viewers[token] = time.time()
+                f.last_empty = 0.0
+                log.info("%s: another viewer joined (%d now)", f.name, len(f.viewers))
+                return f, token
+    return None
+
+
+def _seat(source: dict) -> str:
+    """One of the provider's addresses that nobody is watching with. Changing channel leaves the old one a moment before the
+    new one is asked for, or a moment after, so a full house is given a few seconds to empty before it is called full."""
+    all_of_them = iptv.addresses(source["config"])
+    for wait in range(16):
+        with _lock:
+            mine = [f for f in _feeds.values() if f.net and f.net["source"]["id"] == source["id"]]
+            free = [a for a in all_of_them if a not in {f.seat for f in mine}]
+            idle = next((f.id for f in mine if not f.viewers and not f.stopping), None)
+        if free:
+            return free[0]
+        if idle:
+            stop(idle)
+            continue
+        if wait < 15:
+            time.sleep(0.25)
+    on = ", ".join(sorted(f.name for f in mine))
+    n = len(all_of_them)
+    raise LiveError(f"{source['name']} gives LENTA {n} channel{'' if n == 1 else 's'} at a time, and {on} {'is' if n == 1 else 'are'} on. "
+                    "Watch that one, or stop it first. More addresses from the provider, added in Settings › Live TV, mean more channels at a time.", "seats_full")
+
+
+def watch_back(channel: dict, at: float) -> tuple[Feed, str]:
+    """This channel from a moment in the past on, for one viewer: nobody else is at the same place in it."""
+    if not channel.get("back"):
+        raise LiveError("This channel cannot be watched back.", "no_back")
+    return _watch_net(channel, at)
+
+
+def _watch_net(channel: dict, at: float | None = None) -> tuple[Feed, str]:
+    joined = at is None and _join(channel["id"])
+    if joined:
+        return joined
+    with _opening:
+        joined = at is None and _join(channel["id"])
+        if joined:
+            return joined
+        source = {"id": channel["source_id"], "name": channel["source_name"], "kind": channel["source_kind"], "config": channel["source_config"]}
+        seat = _seat(source)
+        fid = secrets.token_urlsafe(9)
+        out = LIVE_DIR / fid
+        out.mkdir(parents=True, exist_ok=True)
+        f = Feed(id=fid, channel_id=channel["id"], name=channel["name"], number=channel.get("number"), device="", adapter=-1, index=-1,
+                 frequency=0, service_id=0, source_id=channel["source_id"], directory=out, seat=seat,
+                 net={"source": source, "uid": channel["uid"], "video": (channel.get("tune") or {}).get("video") or "",
+                      "convert": time.time() - ((channel.get("tune") or {}).get("convert") or 0) < CONVERT_FOR,
+                      **({"past": {"at": at, "behind": time.time() - at}} if at is not None else {})})
+        with _lock:
+            _feeds[fid] = f
+        try:
+            _start_net(f)
+        except (iptv.ProviderError, OSError) as ex:
+            f.error = str(ex) if isinstance(ex, iptv.ProviderError) else f"The converter could not be started ({ex.strerror or ex})."
+            f.say(f.error)
+            stop(fid)
+            raise LiveError(f.error) from ex
+        token = secrets.token_urlsafe(8)
+        with _lock:
+            f.viewers[token] = time.time()
+        start_keeper()
+        return f, token
+
+
+COPIES = ("h264",)                   # what every television and browser here takes as it is
+CONVERT_FOR = 14 * 86400             # a channel some screen could not show as it comes is converted for this long, then tried again
+
+
+def _passes(f: Feed) -> bool:
+    """Is the provider's picture sent on as it comes? Only h264 ever is, and with a graphics card to convert on, not even that.
+
+    1.36.0 passed h264 through because every screen here plays h264. They play it from a file; a broadcast is joined in the
+    middle, may never send a whole picture to begin from, and breaks. On Vlad's two televisions most channels failed that
+    way, on his computer some. Converted, every channel reaches every screen as the same plain picture."""
+    known = f.net["video"]
+    if f.net.get("convert") or (known and known not in COPIES):
+        return False
+    return hw["accel"] == "none" or bool(f.net["source"]["config"].get("passthrough"))
+
+
+def convert(f: Feed, why: str) -> bool:
+    """A screen says it cannot show this picture as it comes, though it is h264: convert it, for everybody and from now on.
+
+    The provider's picture is passed through untouched, so whatever is wrong with it reaches the screen; a browser gives
+    up at the first thing its decoder dislikes, while FFmpeg mends what it can and what comes out is always whole."""
+    with _lock:
+        if not f.net or f.stopping or f.restarting:
+            return False
+        if f.mode == "transcode":
+            f.say(f"a screen cannot show the converted picture either: {why}")
+            return False
+        if f.past:                       # one viewer, who asks again from where it stood
+            iptv.remember_convert(f.channel_id)
+            f.say(f"a screen cannot show the picture as it comes ({why}); it is converted when it is asked for again")
+            return True
+        f.restarting = True
+        f.net["convert"] = True
+    f.say(f"a screen cannot show the picture as it comes ({why}); converting it from here on")
+    log.info("%s: a screen cannot show it as it comes (%s) — converting", f.name, why)
+    iptv.remember_convert(f.channel_id)
+    if f.proc:
+        _end(f.proc)
+    # What was written so far is what could not be shown. The list goes on from the next number, so that others watching follow.
+    index = f.directory / "index.m3u8"
+    made = [int(m[1]) for m in (re.match(r"seg(\d+)\.", x) for x in os.listdir(f.directory)) if m]
+    index.write_text(f"#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:{SEGMENT_SECONDS}\n#EXT-X-MEDIA-SEQUENCE:{max(made, default=-1) + 1}\n#EXT-X-INDEPENDENT-SEGMENTS\n")
+    _again_net(f, counted=False)
+    return not f.error and wait_for_start(f)
+
+
+def _start_net(f: Feed, again: bool = False) -> None:
+    """Ask the provider where the channel is, and set the converter to it."""
+    f.say("asking the provider where the channel is")
+    if f.past:
+        start = f.past["at"] + _made(f)
+        f.say(f"from {time.strftime('%d %b %H:%M:%S', time.localtime(start))} on")
+        url = iptv.past(f.net["source"], f.net["uid"], f.seat, start)
+    else:
+        url = iptv.fresh(f.net["source"], f.net["uid"], f.seat)
+    f.net.setdefault("found", time.monotonic() - f.t0)
+    known = f.net["video"]
+    copy = _passes(f)          # not seen before: most are, and if it is not we hear of it in the first second
+    f.mode = "remux" if copy else "transcode"
+    f.video, f.audio = known or "?", f.audio or "?"
+    if f.stopping:
+        return
+    f.cmd = build_net_command(f, url, copy, again)
+    f.since = time.time()
+    f.say(("starting again" if again else "starting") + f"; picture {'passed through' if copy else 'converted'}, sound converted")
+    log.info("%s: from %s (%s)%s", f.name, f.net["source"]["name"], f.mode,
+             f", watched back from {time.strftime('%d %b %H:%M', time.localtime(f.past['at']))}" if f.past else "")
+    f.proc = subprocess.Popen(f.cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True)
+    threading.Thread(target=_watch_net_errors, args=(f, f.proc, copy), daemon=True).start()
+
+
+def build_net_command(f: Feed, url: str, copy_video: bool, again: bool = False) -> list[str]:
+    """FFmpeg taking the channel in from the provider, and the same sliding window of segments going out.
+
+    It may open the web and nothing else: an address that came from the provider can never make it read a file here. It
+    does not reconnect by itself, because an address may be good for one opening only; a new one is asked for instead.
+    """
+    cmd = [FFMPEG, "-hide_banner", "-loglevel", "level+info", "-nostats", "-nostdin", "-y"]
+    if not copy_video and hw["accel"] == "nvenc" and f.net["video"] != "av1":
+        # The card does the work; more threads would only hold a picture back each, and here one comes every 40 ms.
+        cmd += ["-hwaccel", "cuda", "-threads", "1"]
+    elif not copy_video and hw["accel"] == "vaapi":
+        cmd += ["-vaapi_device", get_setting("vaapi_device") or "/dev/dri/renderD128"]
+    # A broadcast comes no faster than it is shown, so what FFmpeg looks at before it begins is waited for. It took the whole
+    # three seconds it was allowed, for every channel (1.39.0). Half a second tells it the same; if once it does not, the
+    # second try takes its time.
+    cmd += ["-user_agent", iptv.agent(), "-protocol_whitelist", "http,https,tcp,tls,crypto,hls", "-rw_timeout", "15000000",
+            "-fflags", "+genpts+discardcorrupt", "-analyzeduration", "3M" if f.net.get("careful") else "500k", "-probesize", "6M", "-err_detect", "ignore_err",
+            *(["-readrate", "1", "-readrate_initial_burst", str(BACK_AHEAD)] if f.past and _readrate_supported() else []), "-i", url,
+            "-map", "0:v:0?", "-map", "0:a:0?"]
+    if copy_video and not DEV_VP9:
+        cmd += ["-c:v", "copy"]
+    else:
+        # Older channels are interlaced and a few are 4K: neither is for these screens as it comes.
+        cmd += _encoder("yadif=deint=interlaced,scale=-2:'min(1080,ih)'", 8_000_000)          # they send HD at 6 to 10
+    cmd += ["-c:a", "libopus", "-ac", "2", "-b:a", "128k"] if DEV_VP9 else \
+           ["-af", "aresample=async=1:min_hard_comp=0.100:first_pts=0", "-c:a", "aac", "-ac", "2", "-b:a", "160k"]
+    cmd += _window(f)
+    if again:                        # carry the list on where it stood, and say in it that the clock jumps here
+        i = cmd.index("-hls_flags") + 1
+        cmd[i] += "+append_list+discont_start"
+    return cmd
+
+
+def _watch_net_errors(f: Feed, proc: subprocess.Popen, copying: bool) -> None:
+    """What the converter says about a channel from the internet, and what to do when it ends: ask again, at once."""
+    last, wrong = "", ""
+    for raw in proc.stderr:
+        line = iptv.mask(raw.decode("utf-8", "replace").strip())
+        m = re.search(r"Stream #0:\d+.*?: (Video|Audio): (\w+)", line)
+        if m and not f.net.get("heard"):
+            if m[1] == "Video" and f.video in ("?", f.net["video"] or "?"):
+                f.video = m[2]
+                f.say(line.split("] ", 1)[-1])
+                if copying and m[2] not in COPIES:
+                    wrong = m[2]                      # it is being passed through and nobody here can show it: convert it instead
+                    break
+            elif m[1] == "Audio" and f.audio == "?":
+                f.audio = m[2]
+                f.say(line.split("] ", 1)[-1])
+        elif "Output #0" in line:
+            f.net["heard"] = True                     # from here on the streams it names are its own
+        elif re.search(r"\[(error|fatal|panic)\]", line):
+            last = re.sub(r"\[[^\]]*@ 0x[0-9a-f]+\]\s*|\[(error|fatal|panic)\]\s*", "", line)
+            f.say(last)
+    if wrong:
+        f.net["video"] = wrong
+        iptv.remember_video(f.channel_id, wrong)
+        f.restarting = True
+        f.say(f"the picture is {wrong}, which has to be converted; starting again")
+        _end(proc)
+        for name in os.listdir(f.directory):          # whatever it managed to write cannot be played
+            (f.directory / name).unlink(missing_ok=True)
+        _again_net(f, counted=False)
+        return
+    code = proc.wait()
+    if f.stopping or proc is not f.proc:
+        return
+    if f.video not in ("?", "") and f.segments and f.net["video"] != f.video:
+        f.net["video"] = f.video
+        iptv.remember_video(f.channel_id, f.video)
+    why = last or f"the provider ended it (code {code})"
+    if f.past and _made(f) - f.past.get("made", 0) > 1:
+        _further_back(f, why)
+        return
+    if not f.segments and not (f.directory / "index.m3u8").exists():
+        if f.restarts < 1:                # refused at the door: an address can go stale between being read and being opened
+            f.say(f"no picture: {why}; asking once more")
+            f.net["careful"] = True
+            _again_net(f)
+            return
+        f.error = why
+        log.warning("%s: %s", f.name, why)
+        return
+    f.say(f"the stream ended: {why}")
+    if f.viewers:
+        _again_net(f)
+
+
+def _again_net(f: Feed, counted: bool = True) -> None:
+    """The same channel from a new address, in the same feed, so that everybody watching stays where they are."""
+    with _lock:
+        if f.stopping or (f.restarting and counted):
+            return
+        f.restarting = True
+    try:
+        if time.time() - f.since > NET_STEADY:
+            f.restarts = 0
+        while not f.stopping:
+            if counted:
+                f.restarts += 1
+                if f.restarts > MAX_RESTARTS:
+                    f.error = f.error or "The provider keeps ending this channel."
+                    return
+                time.sleep(min(f.restarts - 1, 4))
+            f.net.pop("heard", None)
+            f.audio = "?"
+            try:
+                _start_net(f, again=(f.directory / "index.m3u8").exists())
+                f.error = ""
+                return
+            except (iptv.ProviderError, OSError) as ex:
+                f.say(str(ex))
+                if not counted or f.restarts >= MAX_RESTARTS:
+                    f.error = str(ex)
+                    return
+    finally:
+        f.restarting = False
+
+
+def _made(f: Feed) -> float:
+    """How many seconds of the channel this stream holds so far."""
+    try:
+        return sum(float(x) for x in re.findall(r"#EXTINF:([\d.]+)", (f.directory / "index.m3u8").read_text(errors="ignore")))
+    except OSError:
+        return 0.0
+
+
+def _further_back(f: Feed, why: str) -> None:
+    """One piece of the past has come to its end: ask for the one that follows it, in the same stream.
+
+    Close to the present there is only as much as has been on since. Then it waits until there is something worth asking
+    for, which is less than what the viewer has in hand: somebody half a minute behind has half a minute."""
+    made = f.past["made"] = _made(f)
+    if made > BACK_LONG:
+        f.say(f"{made / 3600:.1f} hours of it: the player asks for the rest")
+        f.past["done"] = True
+        return
+    f.say(f"the piece ended after {made:.0f}s ({why}); asking for the next")
+    f.restarts, f.restarting = 0, True
+    try:
+        enough = max(6, min(60, f.past["behind"] / 2))
+        while not f.stopping and time.time() - (f.past["at"] + made) < enough:
+            time.sleep(0.5)
+    finally:
+        f.restarting = False
+    if f.viewers and not f.stopping:
+        _again_net(f)
+
+
+def _end(proc: subprocess.Popen) -> None:
+    if proc.poll() is None:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+            proc.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except OSError:
+                pass
 
 
 def _open(f: Feed, fe: dvb.Frontend, tune: dict) -> None:
@@ -420,25 +764,7 @@ def build_command(f: Feed, dvr_path: str, copy_video: bool, copy_audio: bool) ->
             "-err_detect", "ignore_err", "-f", "mpegts", "-i", dvr_path]
     # -map by programme: a multiplex holds a dozen channels and they all arrive on the same device.
     cmd += ["-map", f"0:p:{f.service_id}:v:0?", "-map", f"0:p:{f.service_id}:a:0?"]
-    if copy_video:
-        cmd += ["-c:v", "copy"]
-    elif DEV_VP9:
-        cmd += ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "1500k",
-                "-g", str(SEGMENT_SECONDS * 25)]
-    else:
-        bitrate = int(get_setting("livetv_bitrate") or 4_000_000)
-        if hw["accel"] == "nvenc":
-            cmd += ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "cbr", "-b:v", str(bitrate),
-                    "-profile:v", "high", "-forced-idr", "1"]
-        elif hw["accel"] == "qsv":
-            cmd += ["-c:v", "h264_qsv", "-preset", "faster", "-b:v", str(bitrate)]
-        elif hw["accel"] == "vaapi":
-            cmd += ["-vf", "format=nv12,hwupload", "-c:v", "h264_vaapi", "-b:v", str(bitrate)]
-        else:
-            cmd += ["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
-                    "-b:v", str(bitrate), "-maxrate", str(int(bitrate * 1.3)),
-                    "-bufsize", str(bitrate * 2), "-profile:v", "high"]
-        cmd += ["-g", str(SEGMENT_SECONDS * 25), "-sc_threshold", "0"]
+    cmd += ["-c:v", "copy"] if copy_video else _encoder()
     if copy_audio:
         cmd += ["-c:a", "copy"]
     elif DEV_VP9:
@@ -447,21 +773,51 @@ def build_command(f: Feed, dvr_path: str, copy_video: bool, copy_audio: bool) ->
         # aresample fills what a dropped frame left behind rather than letting the gap travel downstream.
         cmd += ["-af", "aresample=async=1:min_hard_comp=0.100:first_pts=0",
                 "-c:a", "aac", "-ac", "2", "-b:a", "160k"]
+    return cmd + _window(f)
+
+
+def _encoder(before: str = "", bitrate: int = 4_000_000) -> list[str]:
+    """The picture converted for the screens here, on the card when there is one. `before` is done to it first."""
+    if DEV_VP9:
+        return [*(["-vf", before] if before else []), "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "1500k",
+                "-g", str(SEGMENT_SECONDS * 25)]
+    bitrate = int(get_setting("livetv_bitrate") or bitrate)
+    if hw["accel"] == "vaapi":
+        out = ["-vf", ",".join(x for x in (before, "format=nv12,hwupload") if x), "-c:v", "h264_vaapi", "-b:v", str(bitrate)]
+    else:
+        out = ["-vf", before + ",format=yuv420p"] if before else []
+        if hw["accel"] == "nvenc":
+            out += ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "cbr", "-b:v", str(bitrate),
+                    "-profile:v", "high", "-forced-idr", "1", "-delay", "0"]       # it would keep up to 15 pictures back
+        elif hw["accel"] == "qsv":
+            out += ["-c:v", "h264_qsv", "-preset", "faster", "-b:v", str(bitrate)]
+        else:
+            out += ["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
+                    "-b:v", str(bitrate), "-maxrate", str(int(bitrate * 1.3)),
+                    "-bufsize", str(bitrate * 2), "-profile:v", "high"]
+    keys = f"expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+if(lt(t,{FIRST_FOR}),{FIRST_SECONDS},{SEGMENT_SECONDS - 0.02})))"
+    return out + ["-force_key_frames", keys, "-g", str(SEGMENT_SECONDS * 50), "-sc_threshold", "0"]
+
+
+def _window(f: Feed) -> list[str]:
+    """The last half minute of the channel as HLS segments on disk, which is what every player here reads."""
     # VP9 cannot travel in an MPEG-TS segment, so development uses fragmented MP4 as the film side does.
     ext = "m4s" if DEV_VP9 else "ts"
+    # The past does not slide by: all of it stays, so that the viewer can go about in it, and one piece is as long as the next.
+    span = ["-hls_time", str(BACK_SEGMENT), "-hls_list_size", "0", "-hls_playlist_type", "event",
+            "-hls_flags", "independent_segments+temp_file+omit_endlist"] if f.past else \
+           ["-hls_time", str(SEGMENT_SECONDS), "-hls_init_time", str(FIRST_SECONDS), "-hls_list_size", str(WINDOW),
+            "-hls_flags", "delete_segments+independent_segments+temp_file+omit_endlist", "-hls_delete_threshold", "10"]
     # A live multiplex is not a clean file. One corrupt audio frame must not hold up the video: without
     # this the muxer waits for the lagging stream, stops writing segments, and the channel starves while
     # FFmpeg is still happily running.
-    cmd += ["-max_interleave_delta", "0", "-avoid_negative_ts", "disabled",
+    return ["-max_interleave_delta", "0", "-avoid_negative_ts", "disabled",
             "-sn", "-dn", "-max_muxing_queue_size", "4096",
-            "-f", "hls", "-hls_time", str(SEGMENT_SECONDS), "-hls_list_size", str(WINDOW),
-            "-hls_flags", "delete_segments+independent_segments+temp_file+omit_endlist",
-            "-hls_delete_threshold", "10",
+            "-f", "hls", *span,
             "-hls_segment_type", "fmp4" if DEV_VP9 else "mpegts",
             "-hls_fmp4_init_filename", "init.mp4",
             "-hls_allow_cache", "0", "-start_number", "0",
             "-hls_segment_filename", str(f.directory / f"seg%05d.{ext}"), str(f.directory / "index.m3u8")]
-    return cmd
 
 
 def _watch_errors(f: Feed) -> None:
@@ -484,8 +840,8 @@ def _watch_errors(f: Feed) -> None:
         log.warning("%s: %s", f.name, f.error)
 
 
-def wait_for_start(f: Feed, timeout: float = 0, want: int = 2) -> bool:
-    """Wait until the playlist has a couple of segments in it, not just one.
+def wait_for_start(f: Feed, timeout: float = 0) -> bool:
+    """Wait until there is enough of the channel to go on from: a second more than one piece of it is long.
 
     Handing a live player a playlist with a single segment is what makes a channel show a second of
     picture and then sit buffering: it plays what little there is and runs out before the next one is
@@ -496,7 +852,7 @@ def wait_for_start(f: Feed, timeout: float = 0, want: int = 2) -> bool:
     deadline = time.monotonic() + timeout
     started = time.monotonic()
     while time.monotonic() < deadline:
-        if not f.alive():
+        if not f.alive() and not f.restarting and (not f.net or f.error or f.stopping):
             # It has gone. The thread reading its complaints may not have caught up yet, and without
             # that the only thing left to say is "did not start", which explains nothing.
             for _ in range(20):
@@ -517,10 +873,14 @@ def wait_for_start(f: Feed, timeout: float = 0, want: int = 2) -> bool:
             text = ""
         n = len(re.findall(r"\.(?:ts|m4s)\b", text))
         f.segments = max(f.segments, n)
-        if n >= want:
-            f.say(f"ready: {n} segments after {time.monotonic() - started:.1f}s")
+        long = [float(x) for x in re.findall(r"#EXTINF:([\d.]+)", text)]
+        if long and sum(long) >= max(LEAST, max(long) + 1):
+            f.say(f"ready: {n} segments, {sum(long):.1f}s of it, after {time.monotonic() - started:.1f}s")
+            if f.net:
+                log.info("%s: ready in %.1f s, %.1f of them until the provider said where it is", f.name, time.monotonic() - f.t0,
+                         f.net.get("found", 0))
             return True
-        time.sleep(0.2)
+        time.sleep(0.05)
     # Out of time, but one segment is still better than nothing: let the player try.
     if f.segments:
         f.say(f"slow: only {f.segments} segment(s) in {timeout:.0f}s — starting anyway")
@@ -558,6 +918,24 @@ def leave(f: Feed, token: str) -> None:
     log.info("%s: a viewer left (%d left)", f.name, len(f.viewers))
 
 
+_screens: dict[str, tuple[str, str]] = {}        # what each open page is watching: its feed and its token
+
+
+def shows(screen: str, fid: str, token: str) -> None:
+    with _lock:
+        _screens[screen] = (fid, token)
+        for old in [k for k, (f, _) in _screens.items() if f not in _feeds]:
+            del _screens[old]
+
+
+def moved_on(screen: str) -> None:
+    with _lock:
+        fid, token = _screens.pop(screen, ("", ""))
+        f = _feeds.get(fid)
+    if f and token in f.viewers:
+        leave(f, token)
+
+
 def stop(fid: str) -> bool:
     """Shut a feed down and only then declare its input free.
 
@@ -591,7 +969,7 @@ def _teardown(f: Feed) -> None:
     if not f.segments:                            # it never produced anything: worth remembering why
         with _lock:
             _failures.append({"name": f.name, "channel_id": f.channel_id, "when": time.time(),
-                              "input": f"{f.adapter}.{f.index}", "mode": f.mode,
+                              "input": "internet" if f.net else f"{f.adapter}.{f.index}", "mode": f.mode,
                               "video": f.video, "audio": f.audio, "error": f.error,
                               "lines": list(f.notes)})
             del _failures[:-5]
@@ -620,7 +998,10 @@ def _teardown(f: Feed) -> None:
         os.rmdir(f.directory)
     except OSError:
         pass
-    log.info("%s: stopped, input %d.%d free again", f.name, f.adapter, f.index)
+    if f.net:
+        log.info("%s: stopped, and the provider with it", f.name)
+    else:
+        log.info("%s: stopped, input %d.%d free again", f.name, f.adapter, f.index)
 
 
 def _teardown_proc(f: Feed) -> None:
@@ -679,6 +1060,9 @@ def _keep(interval: float = 5.0) -> None:
                 made = []
             n = (max(made) + 1) if made else 0
             f.segments = max(f.segments, n)
+            if f.net:
+                _keep_net(f, n, now)
+                continue
             stuck = bool(n) and n == f.last_count and f.alive()
             f.stalled = f.stalled + 1 if stuck else 0
             f.last_count = n
@@ -711,9 +1095,29 @@ def _keep(interval: float = 5.0) -> None:
         trim_cache()
 
 
+def _keep_net(f: Feed, n: int, now: float) -> None:
+    """The same care for a channel from the internet: gone when nobody watches, asked for again when it dries up."""
+    if f.stopping or f.restarting:
+        return
+    f.stalled = f.stalled + 1 if n and n == f.last_count and f.alive() else 0
+    f.last_count = n
+    if not f.viewers and now - (f.last_empty or f.created) > NET_IDLE:
+        log.info("%s: nobody is watching — letting the provider go", f.name)
+        stop(f.id)
+    elif f.error:
+        log.info("%s: %s", f.name, f.error)
+        stop(f.id)
+    elif f.viewers and f.stalled >= 3:
+        f.stalled = 0
+        f.say("nothing has come for 15 seconds")
+        _end(f.proc)                 # its reader sees it end, and asks the provider again
+    elif f.viewers and f.proc is not None and not f.alive() and now - f.since > 20 and not (f.past or {}).get("done"):
+        threading.Thread(target=_again_net, args=(f,), daemon=True).start()
+
+
 def cached() -> list["Feed"]:
     """The channels being kept warm, the one left longest first — the order they would be given up in."""
-    return sorted((f for f in active() if not f.viewers and f.last_empty), key=lambda f: f.last_empty)
+    return sorted((f for f in active() if not f.viewers and f.last_empty and not f.net), key=lambda f: f.last_empty)
 
 
 def trim_cache() -> list[str]:

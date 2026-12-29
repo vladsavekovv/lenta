@@ -210,7 +210,8 @@ watch = player[player.index("function watchStart"):]
 watch = watch[:watch.index("\nfunction ")] if "\nfunction " in watch else watch
 check("the watchdog is still there and still looks twice", "look(6)" in watch and "look(20)" in watch)
 check("after twenty seconds of nothing it asks the server to repackage the file",
-      "P.forceHls = true" in watch and "load(position())" in watch)
+      # widened on purpose in 1.26.14: the repackage keeps a pause someone chose (keepPaused: !!P.pauseWho)
+      "P.forceHls = true" in watch and ("load(position())" in watch or "load(position(), { keepPaused: !!P.pauseWho })" in watch))
 check("only for a direct play, and only once — an HLS attempt that fails must not loop",
       "P.mode === 'direct' && !P.forceHls" in watch)
 check("the second look no longer falls through to the first's retry",

@@ -50,6 +50,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path("/home/claude/lenta")
@@ -162,8 +163,9 @@ check("and is refused once the two disagree", 'int(payload.get("ep", 0)) != int(
 check("there is one call that withdraws every token an account has", "def revoke_tokens(" in authsrc)
 
 apiauth = src("server/lenta/api_auth.py")
-check("signing out withdraws them, not just the cookie", "auth.revoke_tokens(user[\"id\"])" in apiauth)
-check("changing the password withdraws them", apiauth.count("auth.revoke_tokens") >= 2)
+# Vlad, 28 Dec 2026: "if I sign out from one browser - it signs me out form all my browsers". Since 1.38.2 one session ends, not all.
+check("signing out withdraws the token itself, not just the cookie", "auth.end_session(request)" in apiauth)
+check("changing the password withdraws them all", apiauth.count("auth.revoke_tokens") >= 1)
 check("and hands this browser a fresh one, so you are not signed out of the page you are on",
       re.search(r"auth\.revoke_tokens\(user\[\"id\"\]\)\s*\n\s*_set_cookie\(response, request", apiauth) is not None)
 check("an administrator resetting someone's password withdraws theirs too",
@@ -188,6 +190,20 @@ check("and stops working the moment the account's tokens are withdrawn",
       bool(revoke) and auth.user_from_request(Bearer(tok)) is None)
 check("a token issued afterwards works again, so signing back in is all it takes",
       bool(revoke) and auth.user_from_request(Bearer(auth.issue_token(2))) is not None)
+
+one, other = auth.issue_token(2), auth.issue_token(2)
+end = getattr(auth, "end_session", lambda r: None)
+end(Bearer(one))
+check("signed out in one browser: that token is refused, copies of it too", auth.user_from_request(Bearer(one)) is None)
+check("and the other browser stays signed in", auth.user_from_request(Bearer(other)) is not None)
+if hasattr(auth, "_out"):
+    auth._out = None                       # as after a restart
+check("a restart does not bring it back", auth.user_from_request(Bearer(one)) is None and auth.user_from_request(Bearer(other)) is not None)
+import jwt as _jwt                                                                    # noqa: E402
+old = _jwt.encode({"sub": "2", "iat": 1700000000, "ep": auth._epoch(2), "exp": int(time.time()) + 999}, auth._secret(), algorithm="HS256")
+was = auth.user_from_request(Bearer(old)) is not None
+end(Bearer(old))
+check("a session from before the upgrade stays good, and can be ended the same way", was and auth.user_from_request(Bearer(old)) is None)
 
 # ---------------------------------------------------------------------------------------------------
 print("\n4. a token in the query string reaches only the things that cannot carry a header")
@@ -302,11 +318,11 @@ check("and every body has a limit, because three of them had none",
 check("the channel-logo fetcher goes through it", "safefetch.get(" in src("server/lenta/logos.py"))
 check("so does the metadata image fetcher", "safefetch.get(" in src("server/lenta/images.py"))
 check("so does the playlist reader, which had no size limit at all",
-      "safefetch.get(" in src("server/lenta/livetv.py") and "PLAYLIST_MAX" in src("server/lenta/livetv.py"))
+      "safefetch.get(" in src("server/lenta/iptv.py") and "limit=LIST_MAX" in src("server/lenta/iptv.py"))
 check("so do both pasted-artwork endpoints",
       "safefetch.get(" in src("server/lenta/api_editor.py") and "safefetch.get(" in src("server/lenta/api_streaming.py"))
-check("a channel logo is no longer a redirect to wherever the playlist said",
-      "safefetch.check(logo)" in livetv)
+check("a channel logo is never a redirect at all: LENTA fetches it itself (1.36.0)",
+      "RedirectResponse" not in livetv.split("def channel_logo")[1].split("\n@")[0])
 check("a subtitle id is digits, so it cannot become a path",
       r're.fullmatch(r"[0-9]{1,20}"' in src("server/lenta/api_subtitles.py"))
 check("an image name with a NUL in it is a 404, not a traceback",

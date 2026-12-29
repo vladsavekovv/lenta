@@ -54,6 +54,13 @@ def publish(kind: str, data: dict, user_id: int | None = None, library_id: int |
         pass
 
 
+_listening: dict[int, int] = {}       # assistant keys with this stream open, and how many times
+
+
+def listening() -> set[int]:
+    return {k for k, n in list(_listening.items()) if n > 0}
+
+
 def last_id() -> int:
     with _lock:
         return _next - 1
@@ -111,6 +118,18 @@ async def stream(request: Request, since: int | None = None, user: dict = Depend
     except ValueError:
         after = last_id()
 
+    async def counted():
+        if not key:
+            async for part in gen():
+                yield part
+            return
+        _listening[key["id"]] = _listening.get(key["id"], 0) + 1
+        try:
+            async for part in gen():
+                yield part
+        finally:
+            _listening[key["id"]] -= 1
+
     async def gen():
         nonlocal after
         from . import players
@@ -133,5 +152,5 @@ async def stream(request: Request, since: int | None = None, user: dict = Depend
                 quiet = time.time()
             await asyncio.sleep(POLL)
 
-    return StreamingResponse(gen(), media_type="text/event-stream",
+    return StreamingResponse(counted(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

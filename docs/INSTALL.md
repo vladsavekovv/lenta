@@ -748,8 +748,11 @@ subtitle downloads need internet.
 **Will it change my media files?** Never. LENTA only reads them. Downloaded subtitles and artwork go
 into its own data folder.
 
-**Windows, macOS, Docker?** The installer is for Ubuntu 24.04/26.04. Other Debian-based systems may work
-but aren't tested. There is no Windows or macOS version and no official Docker image (yet).
+**Docker?** Yes: there is a ready image, `ghcr.io/vladsavekovv/lenta`, for 64-bit Intel and AMD machines. The
+[container guide](DOCKER.md) has the whole way, graphics card and TV tuner included.
+
+**Windows, macOS?** The installer is for Ubuntu 24.04/26.04. Other Debian-based systems may work but aren't tested, and there
+is no Windows or macOS version. On other Linux systems, use the Docker image.
 
 **Can I use it alongside Plex, Jellyfin or Emby?** Yes. They can all read the same media folders; just
 use a different port. LENTA reads Plex/Jellyfin-style artwork and trailer files next to your media.

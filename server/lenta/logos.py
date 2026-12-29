@@ -16,11 +16,15 @@ looks broken; a wall of clean monograms looks deliberate.
 """
 from __future__ import annotations
 
+import functools
 import hashlib
+import io
 import json
 import re
 import urllib.error
 import urllib.request
+
+from PIL import Image, ImageChops
 
 from . import logs, safefetch
 from .config import IMAGES_DIR
@@ -237,13 +241,54 @@ def save(name: str, data: bytes, suffix: str) -> str:
 
 
 def download(link: str) -> tuple[bytes, str] | None:
-    raw = _get(link, binary=True)
+    return picture(_get(link, binary=True), link)
+
+
+def picture(raw: bytes | None, link: str = "") -> tuple[bytes, str] | None:
+    """The picture and what kind it is, going by what it is rather than by what it is called."""
     if not raw or len(raw) > 2_000_000:
         return None
     suffix = ".svg" if raw[:200].lstrip()[:5].lower().startswith(b"<svg") or link.lower().endswith(".svg") \
         else ".png" if raw[:8] == b"\x89PNG\r\n\x1a\n" else ".webp" if raw[8:12] == b"WEBP" \
         else ".jpg" if raw[:3] == b"\xff\xd8\xff" else ""
     return (raw, suffix) if suffix else None
+
+
+FILL = (384, 240)                    # every logo leaves here as large as fits this: larger than any tile it is drawn on
+
+
+@functools.lru_cache(maxsize=600)
+def filling(path: str, size: int, when: float) -> tuple[bytes, str] | None:
+    """A logo without the empty border it came with, at a size that fills a tile. None: send the file as it is.
+
+    Stations send their logos in every size, many of them small and set in a wide empty margin, and a page can only bound a
+    picture, not see where in it the logo is: they stood there as small marks, some off to one side (1.36.3)."""
+    if path.endswith(".svg"):
+        return None
+    try:
+        with Image.open(path) as im:
+            if im.width * im.height > 16_000_000:
+                return None
+            im = im.convert("RGBA")
+        alpha = im.getchannel("A").point(lambda a: 255 if a > 24 else 0)
+        box, margin = alpha.getbbox(), 0
+        if box == (0, 0, *im.size) and alpha.getextrema()[0] == 255:                 # no transparency: the border is a colour
+            plain = im.convert("RGB")
+            corners = {plain.getpixel(p) for p in ((0, 0), (im.width - 1, 0), (0, im.height - 1), (im.width - 1, im.height - 1))}
+            if max(max(c) - min(c) for c in zip(*corners)) <= 12:
+                off = ImageChops.difference(plain, Image.new("RGB", im.size, plain.getpixel((0, 0)))).convert("L").point(lambda d: 255 if d > 20 else 0)
+                box = off.getbbox() or box
+                margin = round(min(box[2] - box[0], box[3] - box[1]) * .12)          # it keeps a little of its plate around it
+        if not box:
+            return None
+        im = im.crop((max(0, box[0] - margin), max(0, box[1] - margin), min(im.width, box[2] + margin), min(im.height, box[3] + margin)))
+        k = min(FILL[0] / im.width, FILL[1] / im.height)
+        im = im.resize((max(1, round(im.width * k)), max(1, round(im.height * k))), Image.LANCZOS)
+        out = io.BytesIO()
+        im.save(out, "PNG")
+        return out.getvalue(), hashlib.sha256(out.getvalue()).hexdigest()[:16]
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        return None
 
 
 def _get(url: str, binary: bool = False, *, mine: bool = False) -> bytes | str | None:

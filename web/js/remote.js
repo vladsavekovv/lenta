@@ -10,6 +10,7 @@
 // pause has to arrive. Nothing here may break the page: every failure is swallowed and retried later.
 import { remoteStatus, remoteCommand, playerOpen } from './player.js';
 import { photoStatus } from './views.js';
+import { logTake } from './playlog.js';
 
 const FAST = 2000, SLOW = 5000;
 let timer = null, running = false, done = [], inflight = false, again = false;
@@ -59,12 +60,21 @@ export function setDeviceName(name) {
 // goes out in the first check-in after it ends; and after LIMIT it is reported failed ("timeout"), with
 // the second the film was at, so whoever sent it always hears how it ended.
 const LIMIT = 20000;
+const SEARCH_LIMIT = 45000;                // 1.26.6: subtitles searched for and downloaded online take longer
+// 1.26.14: a play (or an open of the film already here) now waits to see the picture move, and builds the
+// stream again if it does not — up to ~3 s, a reload, and ~10 s more. Room for that, so a slow but
+// successful recovery is not cut off as a timeout.
+const PLAY_LIMIT = 35000;
+// 1.37.0: a channel asked to say when it plays. The server waits up to a minute for a converted one before it gives up.
+const CHANNEL_LIMIT = 80000;
 const working = new Set();                 // ids of commands being carried out now
 const BEAT_WAIT = 10000;                   // a check-in the server has not answered in 10 s is given up
 
 function finish(c, res) {
   working.delete(c.id);
-  done.push({ id: c.id, ok: !!res.ok, position_s: res.position_s ?? null, ...(res.reason ? { reason: res.reason } : {}) });
+  const out = { id: c.id, ok: !!res.ok, position_s: res.position_s ?? null, ...(res.reason ? { reason: res.reason } : {}) };
+  for (const k of ['source', 'release', 'downloads', 'exact', 'tried', 'of', 'position']) if (res[k] !== undefined && res[k] !== null) out[k] = res[k];
+  done.push(out);
   kick();                                  // report it now, not at the next beat
 }
 
@@ -77,8 +87,8 @@ function run(c) {
       const at = remoteStatus();
       finish(c, { ok: false, reason: 'timeout', position_s: at.item_id ? at.position_s : null });
       resolve();
-    }, LIMIT);
-    Promise.resolve().then(() => remoteCommand(c)).catch(() => ({ ok: false, position_s: null })).then((res) => {
+    }, c.confirm ? CHANNEL_LIMIT : c.search ? SEARCH_LIMIT : (c.action === 'play' || c.action === 'open') ? PLAY_LIMIT : LIMIT);
+    Promise.resolve().then(() => remoteCommand(c)).catch(() => ({ ok: false, reason: 'error', position_s: null })).then((res) => {
       if (over) return;                    // already reported as timed out; what it did late stays done
       clearTimeout(limit);
       finish(c, res || { ok: false });
@@ -93,8 +103,9 @@ async function beat() {
   if (inflight) { again = true; return; }
   inflight = true;
   const s = { ...remoteStatus(), ...(photoStatus() || {}) };     // photos: which album, which picture
+  const told = logTake();                                         // 1.38.0: how it started and went, for the history
   const body = { device_id: deviceId(), device_kind: deviceKind(), device_name: deviceName(), ...s, done,
-                 running: [...working] };
+                 running: [...working], log: told.log };
   const sending = done;
   done = [];
   let stop = null;
@@ -105,6 +116,7 @@ async function beat() {
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     if (r.status === 401) { clearTimeout(stop); running = false; inflight = false; syncStream(); return; }   // signed out: startRemote() begins again
     if (!r.ok) throw new Error(String(r.status));
+    told.heard();
     const { commands = [] } = await r.json();
     // Commands that came together keep their order; separate check-ins' commands do not wait for each other,
     // so a pause is not stuck behind a subtitle track that is still loading.
@@ -168,6 +180,8 @@ function kick() {
 }
 
 try { document.addEventListener('visibilitychange', () => { if (running) syncStream(); }); } catch { /* fine */ }
+
+window.addEventListener('lenta:playback', () => setTimeout(() => { if (running && playerOpen()) kick(); }, 400));      // something was opened: say so now, not in five seconds
 
 export function startRemote() {
   if (running) return;

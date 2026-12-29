@@ -67,6 +67,12 @@ function btn(name, ic, label, { on = false, disabled = false, cls = '' } = {}) {
   return html`<button type="button" class="dk-btn ${cls}${on ? ' on' : ''}" data-dk="${name}" aria-label="${label}" title="${label}" ${disabled ? 'disabled' : ''}>${icon(ic)}</button>`;
 }
 
+// Television that can be watched back (1.40.0) has a bar like a film's, for the programme that is on: `st.tv` is
+// { start, now, live }, the clock at the left end of the bar, the clock now, and whether this is the present.
+const clockAt = (t, secs) => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', ...(secs ? { second: '2-digit' } : {}) });
+const behind = (st) => (st.tv.live ? 'LIVE' : `−${fmtTime(Math.max(0, st.tv.now - st.tv.start - st.pos))} · Back to live`);
+const edge = (st) => (st.tv ? Math.max(0, Math.min(1, (st.tv.now - st.tv.start) / st.dur)) : 1);
+
 function render(v) {
   const a = v.adapter(), el = v.el;
   if (!a || !el) return;
@@ -80,6 +86,8 @@ function render(v) {
     el.className = `bottom dock dock-full dock-${a.id}`;
   }
   const back = caps.back || 10, fwd = caps.fwd || 30;
+  // Going back in a channel draws the bar anew each time, and the remote's ring was on one of its buttons (1.40.0).
+  const held = st.tv && el.contains(document.activeElement) ? document.activeElement.dataset.dk || '' : '';
   mount(el, html`
     ${st.live ? html`<div class="dk-live-rail"></div>` : html`
     <div class="dk-seek" role="slider" tabindex="0" aria-label="Time" aria-valuemin="0" aria-valuemax="${Math.round(st.dur || 0)}">
@@ -95,7 +103,7 @@ function render(v) {
       <div class="dk-meta">
         <a class="dk-t" data-dk="title" href="${info.href || '#'}" title="${info.title}">${info.title}</a>
         <div class="dk-s" title="${info.sub || ''}">${info.sub || ''}</div>
-        <div class="dk-time">${st.live ? html`<span class="dk-live">LIVE</span>` : html`${fmtTime(st.pos)} / ${fmtTime(st.dur)}`}</div>
+        <div class="dk-time">${st.tv ? html`<button type="button" class="dk-live${st.tv.live ? '' : ' off'}" data-dk="golive" title="${st.tv.live ? 'This is live' : 'Back to live'}">${behind(st)}</button><span class="dk-clock">${clockAt(st.tv.start + st.pos, true)}</span>` : st.live ? html`<span class="dk-live">LIVE</span>` : html`${fmtTime(st.pos)} / ${fmtTime(st.dur)}`}</div>
       </div>
     </div>
     <div class="dk-center">
@@ -118,6 +126,7 @@ function render(v) {
         <span class="dk-vfill" style="height:${Math.round((st.muted ? 0 : st.volume) * 100)}%"></span></span>
     </div>`);
   el.dockView = v;
+  if (held) el.querySelector(`[data-dk="${held}"]`)?.focus({ preventScroll: true });
   v.lastPaused = st.paused;
   wire(v);
   cancelAnimationFrame(raf);
@@ -129,13 +138,19 @@ function tick() {
     const a = v.adapter();
     if (!a || !v.el?.isConnected) { if (v !== barView) views.delete(v); continue; }
     const st = a.state(), q = (s) => v.el.querySelector(s);
-    const pos = v.drag != null ? v.drag * st.dur : st.pos;
+    const pos = v.drag != null ? Math.min(v.drag, edge(st)) * st.dur : st.pos;
     const pct = st.dur ? Math.min(100, pos / st.dur * 100) : 0;
     const done = q('.dk-done'), knob = q('.dk-knob'), buf = q('.dk-buf'), time = q('.dk-time');
     if (done) done.style.width = `${pct}%`;
     if (knob) knob.style.left = `${pct}%`;
     if (buf) buf.style.width = `${st.dur && st.buf ? Math.min(100, st.buf / st.dur * 100) : 0}%`;
-    if (time && !st.live) time.textContent = `${fmtTime(pos)} / ${fmtTime(st.dur)}`;
+    // Only when the second changes (1.32.2): writing it every frame was a DOM change every frame, and the
+    // page's carousels re-measure after DOM changes — they waited for a quiet frame that never came.
+    if (time && st.tv) {
+      const b = q('.dk-live'), c = q('.dk-clock'), said = v.drag != null ? behind({ ...st, pos, tv: { ...st.tv, live: v.drag >= edge(st) } }) : behind(st), at = clockAt(st.tv.start + pos, true);
+      if (b && b.textContent !== said) { b.textContent = said; b.classList.toggle('off', said !== 'LIVE'); b.title = said === 'LIVE' ? 'This is live' : 'Back to live'; }
+      if (c && c.textContent !== at) c.textContent = at;
+    } else if (time && !st.live) { const t = `${fmtTime(pos)} / ${fmtTime(st.dur)}`; if (time.textContent !== t) time.textContent = t; }
     if (st.paused !== v.lastPaused) {
       if (v === barView) announce();
       v.lastPaused = st.paused;
@@ -168,8 +183,9 @@ function wireSeek(v, el, seek) {
   const frac = (e) => { const r = seek.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); };
   const tip = (f) => {
     const t = el.querySelector('.dk-tip'), r = seek.getBoundingClientRect();
-    const dur = v.adapter().state().dur || 0;
-    el.querySelector('.dk-tipt').textContent = fmtTime(f * dur);
+    const st = v.adapter().state(), dur = st.dur || 0;
+    if (st.tv) f = Math.min(f, edge(st));
+    el.querySelector('.dk-tipt').textContent = st.tv ? (f >= edge(st) ? 'Live' : clockAt(st.tv.start + f * dur)) : fmtTime(f * dur);
     v.adapter().thumb?.(f * dur, el.querySelector('.dk-thumb'));
     const half = (t.offsetWidth || 40) / 2;
     t.style.left = `${Math.max(half, Math.min(r.width - half, f * r.width))}px`;
@@ -183,7 +199,10 @@ function wireSeek(v, el, seek) {
     if (v.drag == null) return;
     const f = frac(e);
     v.drag = null; seek.classList.remove('dragging');
-    if (go) v.adapter().seek(f * (v.adapter().state().dur || 0));
+    if (!go) return;
+    const to = () => v.adapter()?.seek(f * (v.adapter().state().dur || 0));
+    // Going back in a channel draws the bar anew: after the click this press ends with, or that click has nowhere to land.
+    if (v.adapter().state().tv) setTimeout(to); else to();
   };
   seek.addEventListener('pointerup', (e) => end(e, true));
   seek.addEventListener('pointercancel', (e) => end(e, false));
@@ -229,6 +248,7 @@ document.addEventListener('click', (e) => {
     toggle: () => a.toggle(),
     back: () => a.skip(-(a.caps(v.full).back || 10)),
     fwd: () => a.skip(a.caps(v.full).fwd || 30),
+    golive: () => a.goLive?.(),
     prev: () => a.prev(),
     next: () => a.next(),
     stop: () => a.stop(v.full),

@@ -29,8 +29,68 @@ export function html(strings, ...vals) {
   strings.forEach((s, i) => { out += s; if (i < vals.length) out += renderVal(vals[i]); });
   return new Raw(out);
 }
-export function mount(el, content) { el.innerHTML = renderVal(content); return el; }
+export function mount(el, content) { el.innerHTML = lazyHtml(renderVal(content)); return el; }
 export const $ = (sel, root = document) => root.querySelector(sel);
+
+// ---- pictures and rows drawn as they come near (1.35.0) ----
+/** Things that look at where the page is and draw what is near it: pictures here, the rows of Home and a
+ *  library's grid on a television (tv-rows.js). They look after every scroll, and at once through lookNow()
+ *  when the page has just been put somewhere, so that nothing is empty on the frame that shows it. */
+const lookers = new Set();
+export function onLook(fn) { lookers.add(fn); return () => lookers.delete(fn); }
+/** Before Chromium 88 (Samsung sets up to 2022) a script gives pictures their height, a frame after they are drawn.
+ *  Whoever measures a page in between finds pictures of no height at all: 1.35.0 did, took a library's lines for a
+ *  sixth of what they are, and drew hundreds of films at once on every one of those sets. Ask for the heights first. */
+export const sizesNow = () => { if (window.lentaSizes) window.lentaSizes(); };
+export function lookNow() { sizesNow(); lookers.forEach(fn => fn()); }
+let lookFrame = 0, drawn = false;
+const lookSoon = () => {
+  if (lookFrame || !lookers.size) return;
+  lookFrame = requestAnimationFrame(() => {
+    lookFrame = 0;
+    if (drawn) { drawn = false; lookNow(); } else lookers.forEach(fn => fn());      // a scroll changes no heights
+  });
+};
+document.addEventListener('scroll', lookSoon, { capture: true, passive: true });
+window.addEventListener('resize', lookSoon);
+
+// `loading="lazy"` is Chromium 77. The Samsung sets of 2017 to 2021 are older, ignore it, and so fetched and
+// decoded every picture on a page the moment it was drawn: two hundred of them on Home. There the address
+// is kept aside until the picture is within a screen of being seen.
+const LAZY_ITSELF = 'loading' in HTMLImageElement.prototype;
+export const lazyHtml = (s) => (LAZY_ITSELF ? s : s.replace(/ loading="lazy" src="/g, ' loading="lazy" data-src="'));
+if (!LAZY_ITSELF) {
+  // What is on the screen first, and only when that has arrived what is a screen away: six pictures at a time is all
+  // the engine fetches, and the ones you are looking at were waiting behind the ones you were not (1.35.1).
+  const coming = new Set();
+  const came = (i) => { if (coming.delete(i) && !coming.size) lookSoon(); };
+  document.addEventListener('load', (e) => came(e.target), true);
+  document.addEventListener('error', (e) => came(e.target), true);
+  let since = 0;
+  onLook(() => {
+    const W = window.innerWidth, H = window.innerHeight;
+    const far = new Map();                      // a row that is nowhere near answers for every picture in it
+    const seen = [], near = [];
+    document.querySelectorAll('img[data-src]').forEach(i => {
+      const row = i.closest('.row');
+      if (row) {
+        if (!far.has(row)) { const b = row.getBoundingClientRect(); far.set(row, b.top > H * 2 || b.bottom < -H); }
+        if (far.get(row)) return;
+      }
+      const r = (i.closest('.frame') || i).getBoundingClientRect();
+      if (r.top > H * 2 || r.bottom < -H || r.left > W * 1.5 || r.right < -W / 2) return;
+      (r.top < H && r.bottom > 0 && r.left < W && r.right > 0 ? seen : near).push(i);
+    });
+    coming.forEach(i => { if (!i.isConnected) coming.delete(i); });
+    const show = (i) => { i.src = i.dataset.src; i.removeAttribute('data-src'); };
+    if (seen.length) since = Date.now();
+    seen.forEach(i => { coming.add(i); show(i); });
+    if (!near.length) return;
+    if (!coming.size || Date.now() - since > 3000) near.forEach(show);
+    else setTimeout(lookSoon, 1000);                                     // one that never answers holds nobody up for long
+  });
+  new MutationObserver(() => { drawn = true; lookSoon(); }).observe(document.documentElement, { childList: true, subtree: true });
+}
 
 // ---- page scrolling ----
 // While the player bar is shown (desktop), the page scrolls inside <body>, which ends above the bar, so the
@@ -79,6 +139,7 @@ const P = {
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   rew: '<path d="M11 6L4 12l7 6zM20 6l-7 6 7 6z" fill="currentColor"/>',
   replay10: '<path d="M4 12a8 8 0 1 0 3-6.2"/><path d="M4 4v4h4"/><text x="12" y="15.5" font-size="7" text-anchor="middle" fill="currentColor" stroke="none" font-family="sans-serif" font-weight="700">10</text>',
+  rewound: '<path d="M4.2 12a7.8 7.8 0 1 0 2.3-5.5L4 9"/><path d="M4 4.4V9h4.6"/><path d="M12 7.8V12l3 1.8"/>',
   replay15: '<path d="M4 12a8 8 0 1 0 3-6.2"/><path d="M4 4v4h4"/><text x="12" y="15.5" font-size="7" text-anchor="middle" fill="currentColor" stroke="none" font-family="sans-serif" font-weight="700">15</text>',
   fwd30: '<path d="M20 12a8 8 0 1 1-3-6.2"/><path d="M20 4v4h-4"/><text x="12" y="15.5" font-size="7" text-anchor="middle" fill="currentColor" stroke="none" font-family="sans-serif" font-weight="700">30</text>',
   book: '<path d="M4 4.5A2.5 2.5 0 0 1 6.5 2H20v17H6.5A2.5 2.5 0 0 0 4 21.5z"/><path d="M4 21.5A2.5 2.5 0 0 1 6.5 19H20v3H6.5"/><path d="M12 7v6M9.5 10.5h5"/>',
@@ -114,6 +175,9 @@ const P = {
   phone: '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
   restart: '<path d="M4 12a8 8 0 1 0 3-6.2"/><path d="M4 4v4h4"/>',
   film: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9.5v5l4.5-2.5z" fill="currentColor"/>',
+  // the frame of a film with its holes, and sound coming out of a loudspeaker (1.39.0)
+  video: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 8.5h18M3 15.5h18M8 4v4.5M16 4v4.5M8 15.5V20M16 15.5V20"/>',
+  audio: '<path d="M4 9.5h3.5L12 5.5v13L7.5 14.5H4z"/><path d="M15.5 9.5a3.6 3.6 0 0 1 0 5M18.3 6.8a7.4 7.4 0 0 1 0 10.4"/>',
   note: '<path d="M9 18V6l11-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/>',
   sliders: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
   sidebar: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M5.5 8h1M5.5 11h1"/>',
@@ -321,6 +385,9 @@ export function landscapeCard(item, opts = {}) {
   </div>`;
 }
 
+/** The little clock on a channel that can be watched back (1.40.0). */
+export const backMark = (hours) => html`<i class="tv-back" title="You can go back ${hours} hours on this channel">${icon('rewound')}</i>`;
+
 // A live channel in a Home row: just the station's artwork, with the whole card going straight to
 // watching it. No number in the corner — the Live TV page numbers its channels because that grid is the
 // line-up, but a hand-picked row on Home is not, and numbers out of sequence there only look like gaps.
@@ -333,7 +400,7 @@ export function channelCard(item) {
   const bar = on ? html`<span class="tv-prog"><i style="width:${(Math.max(0, Math.min(1, span)) * 100).toFixed(1)}%"></i></span>` : '';
   return html`<div class="card channel" data-id="${item.id}" data-kind="channel">
     <a class="frame-link" href="${to}" title="Watch ${item.title}">
-      <div class="frame"><img loading="lazy" src="${item.art}" alt="">${bar}</div></a>
+      <div class="frame"><img loading="lazy" src="${item.art}" alt="">${bar}${item.back ? backMark(item.back) : ''}</div></a>
     <div class="caption"><a class="t" href="${to}">${item.title}</a><div class="s">${sub}</div></div>
   </div>`;
 }
@@ -388,6 +455,42 @@ export function streamingCard(item) {
        title="${label}" aria-label="Watch ${label}">
       <div class="frame">${src ? html`<img loading="lazy" src="${src}" alt="${item.title}">` : genPoster(item)}${mark}${edit}</div></a>
   </div>`;
+}
+
+/** A title on Out Now: just out, and not on this server. Drawn exactly as a film of your own would be
+ *  in the same place — wide picture, poster, or the phone's bare poster — so the page looks like the
+ *  rest of LENTA. Underneath, `data-kind="outnow"` and the id "movie-123" send the hover preview, the
+ *  pencil and the ⋮ to Out Now's own endpoints (1.28.0), and the link opens the title's Out Now page
+ *  rather than `#/item/…`. The line under it says why it is here. */
+export function outnowCard(item, { rank = false, poster = false } = {}) {
+  const href = item.href;
+  // 1.29.0: on Coming soon, sorted by anticipation, the line under a tile starts with its place.
+  const label = rank && item.rank ? `#${item.rank} · ${item.label}` : item.label;
+  // 1.28.0: the same pencil and ⋮ as a library tile, and the same Watched tick. The id is "movie-123";
+  // editor.js sends it to the Out Now copies of the editor's endpoints.
+  const extras = html`${item.watched ? html`<span class="badge done" title="Watched">${icon('check')}</span>` : ''}${cardTools
+    ? html`<span class="card-tools">
+      <span class="ct-btn ct-edit" role="button" tabindex="0" data-card-edit="${item.id}" title="Edit metadata" aria-label="Edit metadata">${icon('edit')}</span>
+      <span class="ct-btn ct-more" role="button" tabindex="0" data-card-menu="${item.id}" data-kind="${item.media}" title="More" aria-label="More">${icon('dots')}</span>
+    </span>` : ''}`;
+  const name = `${item.title}${item.year ? ` (${item.year})` : ''} — ${label}`;
+  const caption = html`<div class="caption"><a class="t" href="${href}">${item.title}</a><div class="s">${label}</div></div>`;
+  // 1.31.1: the Out Now page asks for posters whatever the wide-artwork setting (Vlad: "only for out
+  // now … poster style instead of background style"); My list still follows the setting.
+  if (wideArt() && !nfx() && !poster) {
+    const art = item.backdrop;
+    const picture = art ? html`<img loading="lazy" src="${img(art, 500)}" alt="">`
+      : item.poster ? html`<span class="wide-fill" style="background-image:url('${img(item.poster, 185)}')"></span><img class="wide-poster" loading="lazy" src="${img(item.poster, 342)}" alt="">`
+      : genPoster(item);
+    return html`<div class="card landscape wide outnow${art ? ' has-art' : ''}" data-kind="outnow" data-id="${item.id}">
+      <a class="frame-link" href="${href}" title="${name}"><div class="frame">${picture}${extras}</div></a>${caption}</div>`;
+  }
+  const src = item.poster ? img(item.poster, 342) : null;
+  const pic = src ? html`<img loading="lazy" src="${src}" alt="">` : genPoster(item);
+  if (nfx()) return html`<div class="card poster nfx-card outnow" data-kind="outnow" data-id="${item.id}">
+      <a class="frame-link" href="${href}" title="${name}" aria-label="${name}"><div class="frame">${pic}${extras}</div></a></div>`;
+  return html`<div class="card poster captioned outnow" data-kind="outnow" data-id="${item.id}">
+    <a class="frame-link" href="${href}" title="${name}"><div class="frame">${pic}${extras}</div></a>${caption}</div>`;
 }
 
 export function squareCard(item) {
@@ -577,10 +680,19 @@ function updateScroller(sc) {
     sc.style.setProperty('--frame-h', `${Math.round(f.offsetHeight)}px`);
   }
 }
+// One look per frame at most, and a look already asked for is kept rather than moved on (1.32.2). It used
+// to cancel and ask again on every change, so anything changing the page every frame — the mini player's
+// clock did — put the look off for ever, and the carousels kept whatever they last measured: with the
+// full player in front, that was "nothing more to the right", and the arrows were gone.
 let scrollerFrame = 0;
 const updateAllScrollers = () => {
-  cancelAnimationFrame(scrollerFrame);
-  scrollerFrame = requestAnimationFrame(() => document.querySelectorAll('.scroller').forEach(updateScroller));
+  // A television has no pointer and so no arrows, and measuring every row after every picture that arrives
+  // is most of what a slow set was doing while Home came up (1.35.0). A row that scrolls is still looked at.
+  if (scrollerFrame || document.documentElement.classList.contains('tv')) return;
+  scrollerFrame = requestAnimationFrame(() => {
+    scrollerFrame = 0;
+    document.querySelectorAll('.scroller').forEach(updateScroller);
+  });
 };
 document.addEventListener('scroll', (e) => {
   if (e.target.classList?.contains('track')) updateScroller(e.target.parentElement);

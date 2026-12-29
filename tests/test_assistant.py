@@ -143,11 +143,11 @@ code, _ = http("GET", "/api/find?q=fighter", headers={"Authorization": "Bearer l
 check(f"an unknown key is refused ({code})", code == 401)
 code, _ = full.call("POST", "/api/auth/logout")
 check(f"a key cannot sign its account out ({code})", code == 403)
-# Signing out on a browser ends every session of the account — that is what cost Jarvis its sign-in.
+# Signing out on a browser ended every session of the account until 1.38.2, which is what once cost Jarvis its sign-in. Now it ends that one.
 other = Person("admin")
 other.call("POST", "/api/auth/logout")
 code, _ = admin.call("GET", "/api/auth/me")
-check(f"signing out on a browser ends the account's sessions, as before ({code})", code == 401)
+check(f"signing out on a browser ends that session and leaves the others ({code}, {other.call('GET', '/api/auth/me')[0]})", code == 200 and other.call('GET', '/api/auth/me')[0] == 401)
 code, _ = full.call("GET", "/api/find?q=fighter")
 check(f"but not the key ({code})", code == 200)
 admin = Person("admin")
@@ -614,10 +614,10 @@ async def page_run():
         # volume and mute
         _, r = send({"action": "volume", "level": 0.3})
         await done(r.get("command_id"))
-        out["volume"] = await pg.evaluate("document.querySelector('video') && document.querySelector('video').volume")
+        out["volume"] = await pg.evaluate("document.querySelector('#pv') && document.querySelector('#pv').volume")
         _, r = send({"action": "mute", "muted": True})
         await done(r.get("command_id"))
-        out["muted"] = await pg.evaluate("document.querySelector('video') && document.querySelector('video').muted")
+        out["muted"] = await pg.evaluate("document.querySelector('#pv') && document.querySelector('#pv').muted")
         send({"action": "mute", "muted": False})
         # small and full
         _, r = send({"action": "minimize"})
@@ -769,7 +769,8 @@ if jsonschema and contract:
     paths = {(e["method"], e["path"]) for e in contract["endpoints"]} if A else set()
     import re as _re
     sample = lambda p: (p.replace("{id}", "1").replace("{device_id}", "abcdefgh12")    # noqa: E731
-                        .replace("{kind}/{name}", "poster/x.jpg"))
+                        .replace("{kind}/{name}", "poster/x.jpg")
+                        .replace("{media}", "movie"))
     missing = ["the assistant module"] if not A else [f"{m} {rx}" for rules in A.ALLOW.values() for m, rx in rules
                if not any(m == cm and _re.fullmatch(rx, sample(cp)) for cm, cp in paths)]
     check(f"every endpoint a key can reach is described in it ({missing[:3]})", not missing)

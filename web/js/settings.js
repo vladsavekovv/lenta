@@ -1,5 +1,7 @@
 // Per-user settings: look (theme), playback languages and subtitles, trailers and theme music.
+import { describeThemed, themedDialog } from './themed.js';
 import { api } from './api.js';
+import { sorting } from './sorting.js';
 import { applyMenuDefault, applyTheme, renderRail, state, THEMES } from './app.js';
 import { changePasswordDialog } from './auth.js';
 import { ensureLanguages, languageOptions } from './subtitles.js';
@@ -124,9 +126,11 @@ export async function renderSettings(target = $('#view'), page = 'appearance') {
         <h4 class="set-sub">Sections</h4>
         <p style="color:var(--muted);font-size:14px;margin:0 0 10px">Every row on Home. Drag one by its handle (or use the arrows) to move it,
           press <b>✎</b> to rename it, choose its libraries or delete it, and add your own with <b>New section</b>.
+          A <b>themed section</b> is a wide band with its own background, for Christmas, Halloween and the like.
           Sections that appear later, such as a new library or genre, show up here too.</p>
         <ol class="sec-order" id="p-sections"><li class="sec-empty">Loading…</li></ol>
         <div class="sec-actions"><button type="button" class="btn" id="p-sections-new">${icon('plus')}New section</button>
+          <button type="button" class="btn" id="p-sections-themed">${icon('award')}New themed section</button>
           <button type="button" class="btn ghost" id="p-sections-reset">Default order</button></div>
         <div id="p-sections-hidden"></div>`
         : html`<p style="color:var(--muted);font-size:14px;margin:0">The rows on Home, their order and which titles the big banner
@@ -189,22 +193,11 @@ export async function renderSettings(target = $('#view'), page = 'appearance') {
   const keep = PAGE_PANELS[page] || ['look'];
   [...view.querySelectorAll('.settings-cols > .panel')].forEach(p => { if (!keep.includes(p.dataset.panel)) view.querySelector('#p-hidden').append(p); });
 
-  // The key watcher: on at once, off at once, no Save — it is a torch, not a setting.
+  // The key panel, saved with Save like everything else (1.35.1). It used to save itself the moment it was ticked and
+  // leave Save grey, which reads as "this cannot be saved"; and the page's own copy of the settings kept the old
+  // answer, so going away and back lit Save up, and pressing it then wrote the old answer over the new one.
   const kw = view.querySelector('#p-keywatch');
-  if (kw) {
-    kw.checked = state.prefs?.tv_key_watch === '1';
-    kw.addEventListener('change', async () => {
-      const on = kw.checked;
-      setKeyWatch(on);                                  // here and now, if this is a television
-      try {
-        await api.put('/api/me/prefs', { tv_key_watch: on ? '1' : '0' });
-        state.prefs.tv_key_watch = on ? '1' : '0';      // and on the television, next time it opens
-        toast(on ? 'The key panel will show on your televisions' : 'Key panel off');
-      } catch (ex) {
-        toast(ex.message || 'Not saved');
-      }
-    });
-  }
+  if (kw) kw.checked = draft.tv_key_watch === '1';
 
   let lay = null;
   const isDirty = () => Object.keys(draft).some(k => String(draft[k]) !== String(saved[k]));
@@ -247,6 +240,7 @@ export async function renderSettings(target = $('#view'), page = 'appearance') {
   // Some of these are only on an administrator's page (the Home screen's shape is the server's): a control
   // that is not there is not an error.
   const bind = (id, key, get) => $(id)?.addEventListener(id === '#p-vol' ? 'input' : 'change', (e) => { draft[key] = get(e.target); dirty(); });
+  bind('#p-keywatch', 'tv_key_watch', el => (el.checked ? '1' : '0'));
   bind('#p-auto', 'auto_tracks', el => (el.checked ? '1' : '0'));
   bind('#p-audio', 'audio_lang', el => el.value);
   bind('#p-mode', 'subtitle_mode', el => el.value);
@@ -269,7 +263,7 @@ export async function renderSettings(target = $('#view'), page = 'appearance') {
     dirty();
   }));
   libTicks('data-banner-lib', 'home_banner_libraries', 'the banner');
-  sectionOrder(body, draft, dirty);
+  sectionOrder(body, draft, dirty, saved);
   const pl = pageLayout(state.prefs.settings_layout, page);       // one saved arrangement per page
   lay = blockLayout({ root: view, canvas: view.querySelector('.settings-cols'), value: pl.value,
     form: { dirty: isDirty, save: () => saveSettings(), discard: () => { pending = null; applyTheme(state.prefs.theme); renderSettings(target, page); } },
@@ -309,6 +303,7 @@ export async function renderSettings(target = $('#view'), page = 'appearance') {
       setArtStyle(state.prefs.card_style);
       setEpisodeArt(state.prefs.episode_art);
       applyMenuDefault(state.prefs.menu_default);
+      if (tvMode()) setKeyWatch(state.prefs.tv_key_watch === '1');
       renderRail();
       dirty();
       toast('Settings saved');
@@ -348,7 +343,7 @@ function pickChannels(chosen) {
     const set = new Set(chosen);
     let answered = false;
     const m = modal(html`<h2>Channels in this section</h2>
-      <p class="lead">Ticked channels appear in the section, in the order your provider numbers them.</p>
+      <p class="lead">Ticked channels appear in the section. Reorder puts them in the order you like.</p>
       <form id="chan-form">
         <div class="chan-head">
           <input class="input" id="chan-q" type="search" placeholder="Search channels" autocomplete="off">
@@ -386,7 +381,62 @@ function pickChannels(chosen) {
   });
 }
 
-async function sectionOrder(body, draft, dirty) {
+// The third dialog: their order. By their numbers, as you put them, or by what the house watches most, which goes on
+// putting itself in order. Answers with { channels, order }, or null.
+const ORDERS = [['mine', 'My order'], ['watched', 'Most watched first'], ['', 'By number']];
+function orderChannels(title, chosen, order) {
+  return new Promise(async (resolve) => {
+    let list, seen, days;
+    try { const [all, w] = await Promise.all([allChannels(), api.get('/api/home/channels-watched')]); list = all; seen = w.watched; days = w.days; } catch (ex) { toast(ex.message || 'Could not load the channel list', 'error'); resolve(null); return; }
+    const byId = new Map(list.map(c => [c.id, c])), numbered = list.filter(c => chosen.includes(c.id)), away = chosen.filter(i => !byId.has(i));      // hidden or gone for now: kept, at the end
+    const arranged = (o) => (o === 'watched' ? numbered.slice().map((c, n) => [c, n]).sort((a, b) => (seen[b[0].id] || 0) - (seen[a[0].id] || 0) || a[1] - b[1]).map(x => x[0]) : numbered.slice());
+    let mine = order === 'mine' ? chosen.map(i => byId.get(i)).filter(Boolean) : null, items = mine || arranged(order), lifted = 0, answered = false;
+    const m = modal(html`<h2>Reorder ${title}</h2>
+      <div class="ch-orders" role="group" aria-label="Order">${ORDERS.map(([k, n]) => html`<button type="button" class="btn small" data-order="${k}">${n}</button>`)}</div>
+      <p class="lead" id="ch-say"></p>
+      <div class="ch-sort" id="ch-sort"></div>
+      <div class="foot"><button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn primary" id="ch-ok">Apply</button></div>`, { wide: true, onClose: () => { if (!answered) resolve(null); } });
+    const box = m.box, grid = box.querySelector('#ch-sort');
+    const long = (s) => (s < 60 ? '' : s < 3600 ? `${Math.round(s / 60)} min` : `${Math.floor(s / 3600)} h ${String(Math.floor(s % 3600 / 60)).padStart(2, '0')}`);
+    const draw = () => {
+      box.querySelectorAll('[data-order]').forEach(b => { b.classList.toggle('primary', b.dataset.order === order); b.setAttribute('aria-pressed', b.dataset.order === order); });
+      box.querySelector('#ch-say').textContent = lifted ? `Now press the place where ${byId.get(lifted).name} goes.`
+        : order === 'watched' ? `Puts itself in order: what everybody in the house watched most in the last ${days} days comes first. Channels nobody watched follow by their numbers.`
+          : order === 'mine' ? 'Drag a channel to its place. Without a mouse: press it, then press the place where it goes.' : 'In the order of the channel numbers. Drag a channel to make an order of your own.';
+      mount(grid, html`<div class="th-pv-films">${items.map((c, n) => html`<div class="th-film${c.id === lifted ? ' lifted' : ''}"><button type="button" class="th-grab" data-ch="${c.id}" title="${c.name}" aria-pressed="${c.id === lifted}">
+        <img src="/api/livetv/channels/${c.id}/logo" alt="" draggable="false"><i>${n + 1}</i><span>${c.name}${order === 'watched' && long(seen[c.id] || 0) ? ` · ${long(seen[c.id])}` : ''}</span></button></div>`)}</div>`);
+    };
+    const put = (from, at) => {
+      lifted = 0;
+      if (from !== at) { items.splice(at, 0, ...items.splice(from, 1)); mine = items; order = 'mine'; }
+      draw();
+    };
+    draw();
+    const drag = sorting(grid, { grid: '.th-pv-films', tile: '.th-film', grab: '.th-grab', begin: () => { lifted = 0; }, put });
+    grid.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-ch]');
+      if (drag.ended() || !b) return;
+      const id = Number(b.dataset.ch), n = items.findIndex(c => c.id === id);
+      if (lifted && lifted !== id) put(items.findIndex(c => c.id === lifted), n);
+      else { lifted = lifted ? 0 : id; draw(); }
+      grid.querySelector(`[data-ch="${id}"]`)?.focus({ preventScroll: true });
+    });
+    box.querySelector('.ch-orders').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-order]');
+      if (!b) return;
+      order = b.dataset.order; lifted = 0;
+      items = order === 'mine' ? (mine || (mine = items.slice())) : arranged(order);
+      draw();
+    });
+    box.querySelector('#ch-ok').addEventListener('click', () => {
+      answered = true;
+      resolve({ channels: [...items.map(c => c.id), ...away], order });
+      m.close();
+    });
+  });
+}
+
+async function sectionOrder(body, draft, dirty, saved) {
   const list = body.querySelector('#p-sections');
   if (!list) return;
   let data;
@@ -406,6 +456,7 @@ async function sectionOrder(body, draft, dirty) {
     return names.length ? names.join(', ') : 'No libraries';
   };
   const describe = (x) => {
+    if (x.custom && x.rule === 'themed') return describeThemed(x, data.themes || []);
     if (x.custom && x.rule === 'channels') {
       const n = (x.channels || []).length;
       return `Channels · ${n} chosen`;
@@ -416,6 +467,17 @@ async function sectionOrder(body, draft, dirty) {
     draft.home_sections = JSON.stringify(cfg);
     draft.home_row_order = JSON.stringify([...list.querySelectorAll('li[data-sec]')].map(li => li.dataset.sec));
     dirty();
+  };
+  // What a dialog's own button says is done is done: no second Save on the page behind it (Vlad, 28 Dec 2026). Only these
+  // two are sent, so whatever else was changed on the page and not saved yet still waits for Save.
+  const storeNow = async (said = 'Saved') => {
+    store();
+    try {
+      const r = await api.put('/api/me/prefs', { home_sections: draft.home_sections, home_row_order: draft.home_row_order });
+      for (const k of ['home_sections', 'home_row_order']) state.prefs[k] = saved[k] = draft[k] = r.prefs[k];
+      dirty();
+      toast(said);
+    } catch (ex) { toast(ex.message, 'error'); }           // it is kept on the page, and Save tries again
   };
   const render = () => {
     const shown = sections.filter(x => !x.hidden);
@@ -433,7 +495,21 @@ async function sectionOrder(body, draft, dirty) {
   render();
 
   // ---- the edit dialog (also for a new section)
+  const editThemed = (x, isNew = false) => themedDialog(x, { isNew, libs, themes: data.themes || [],
+    done: () => {
+      const c = { id: x.id, title: x.title, libs: x.libs, rule: 'themed', themed: x.themed };
+      const at = cfg.custom.findIndex(c2 => c2.id === x.id);
+      if (at >= 0) cfg.custom[at] = c; else cfg.custom.push(c);
+      if (isNew) sections.unshift(x);
+      render(); storeNow();
+    },
+    remove: () => {
+      cfg.custom = cfg.custom.filter(c => c.id !== x.id);
+      sections = sections.filter(s2 => s2 !== x);
+      render(); storeNow(`Deleted ${x.title}`);
+    } });
   const edit = (x, isNew = false) => {
+    if (x.rule === 'themed') { editThemed(x, isNew); return; }
     const custom = !!x.custom;
     const m = modal(html`<h2>${isNew ? 'New section' : `Edit ${x.title}`}</h2>
       <form id="sec-form">
@@ -445,7 +521,7 @@ async function sectionOrder(body, draft, dirty) {
             ${genres.map(g => html`<option ${g === x.genre ? raw('selected') : ''}>${g}</option>`)}</select></div>
           <div class="field" id="sec-chan-f" ${x.rule === 'channels' ? '' : raw('hidden')}><label>Channels</label>
             <div class="chan-pickrow"><button type="button" class="btn" id="sec-chan">Choose channels</button>
-              <span class="hint" id="sec-chan-n"></span></div></div>`
+              <span class="hint" id="sec-chan-n"></span><button type="button" class="btn" id="sec-chan-order">${icon('grip')}Reorder</button></div></div>`
           : x.type === 'genre' ? html`<p class="hint" style="margin:-4px 0 14px;color:var(--muted);font-size:14px">Shows ${x.genre} titles from these libraries.</p>` : ''}
         <div class="field"><label>Fill it from</label><div class="lib-checks">${libs.map(l => html`<label class="check"><input type="checkbox" data-sec-lib="${l.id}" ${x.libs.includes(l.id) ? raw('checked') : ''}>${l.name}</label>`)}</div></div>
         <p class="error-text" id="sec-err"></p>
@@ -455,11 +531,12 @@ async function sectionOrder(body, draft, dirty) {
           <button type="button" class="btn" data-close>Cancel</button><button class="btn primary">${isNew ? 'Add section' : 'Apply'}</button></div>
       </form>`);
     const box = m.box;
-    x.channels = [...(x.channels || [])];
+    let chans = [...(x.channels || [])], order = x.order || '';
     const liveLibs = new Set(libs.filter(l => l.kind === 'livetv').map(l => l.id));
     const rule = box.querySelector('#sec-rule');
     const chanCount = () => {
-      const n = x.channels.length;
+      const n = chans.length;
+      box.querySelector('#sec-chan-order').hidden = n < 2;
       box.querySelector('#sec-chan-n').textContent = n ? `${n} channel${n === 1 ? '' : 's'} chosen` : 'None chosen yet';
     };
     // Showing a live channel needs a live TV library in the section, so the option appears with one and
@@ -480,14 +557,23 @@ async function sectionOrder(body, draft, dirty) {
     rule?.addEventListener('change', syncRule);
     box.querySelectorAll('[data-sec-lib]').forEach(c => c.addEventListener('change', syncRule));
     box.querySelector('#sec-chan')?.addEventListener('click', async () => {
-      const got = await pickChannels(x.channels);
-      if (got) { x.channels = got; chanCount(); }
+      const got = await pickChannels(chans);
+      if (got) { chans = [...chans.filter(i => got.includes(i)), ...got.filter(i => !chans.includes(i))]; chanCount(); }       // the new ones after those that have a place
+    });
+    box.querySelector('#sec-chan-order')?.addEventListener('click', async () => {
+      const got = await orderChannels(box.querySelector('#sec-name').value.trim() || 'the channels', chans, order);
+      if (!got) return;
+      chans = got.channels; order = got.order;
+      const c = cfg.custom.find(c2 => c2.id === x.id);
+      if (!c || c.rule !== 'channels') return;             // not a section of channels yet: with Apply, then
+      c.channels = x.channels = chans; c.order = x.order = order;
+      render(); storeNow('Order saved');
     });
     if (custom) syncRule();
     box.querySelector('#sec-reset')?.addEventListener('click', () => {
       delete cfg.titles[x.id]; delete cfg.libs[x.id];
       Object.assign(x, { title: x.default_title, libs: [...(x.default_libs || x.libs)], renamed: false, libs_changed: false });
-      m.close(); render(); store();
+      m.close(); render(); storeNow();
     });
     box.querySelector('#sec-del')?.addEventListener('click', () => {
       if (custom) {
@@ -497,8 +583,7 @@ async function sectionOrder(body, draft, dirty) {
         if (!cfg.hidden.includes(x.id)) cfg.hidden.push(x.id);
         x.hidden = true;
       }
-      m.close(); render(); store();
-      toast(custom ? `Deleted ${x.title}` : `Deleted ${x.title}. You can restore it under Deleted sections.`);
+      m.close(); render(); storeNow(custom ? `Deleted ${x.title}` : `Deleted ${x.title}. You can restore it under Deleted sections.`);
     });
     box.querySelector('#sec-form').addEventListener('submit', (e) => {
       e.preventDefault();
@@ -512,11 +597,12 @@ async function sectionOrder(body, draft, dirty) {
         x.rule = box.querySelector('#sec-rule').value;
         x.genre = x.rule === 'genre' ? box.querySelector('#sec-genre').value : '';
         if (x.rule === 'genre' && !x.genre) { err.textContent = 'There are no genres yet.'; return; }
-        if (x.rule !== 'channels') x.channels = [];
+        x.channels = x.rule === 'channels' ? chans : [];
+        x.order = x.rule === 'channels' ? order : '';
         if (x.rule === 'channels' && !x.channels.length) {
           err.textContent = 'Choose at least one channel for this section.'; return;
         }
-        const c = { id: x.id, title: x.title, libs: x.libs, rule: x.rule, genre: x.genre, channels: x.channels };
+        const c = { id: x.id, title: x.title, libs: x.libs, rule: x.rule, genre: x.genre, channels: x.channels, order: x.order };
         const at = cfg.custom.findIndex(c2 => c2.id === x.id);
         if (at >= 0) cfg.custom[at] = c; else cfg.custom.push(c);
         if (isNew) sections.unshift(x);         // new sections start at the top; move them where you like
@@ -525,7 +611,7 @@ async function sectionOrder(body, draft, dirty) {
         const same = (x.default_libs || []).length === picked.length && picked.every(i => (x.default_libs || []).includes(i));
         if (same) delete cfg.libs[x.id]; else cfg.libs[x.id] = picked;
       }
-      m.close(); render(); store();
+      m.close(); render(); storeNow();
     });
   };
 
@@ -534,13 +620,18 @@ async function sectionOrder(body, draft, dirty) {
     edit({ id: `c-${Date.now().toString(36)}`, title: '', custom: true, rule: 'recent', genre: '', channels: [],
       libs: video.length ? video : libs.map(l => l.id) }, true);
   });
+  body.querySelector('#p-sections-themed').addEventListener('click', () => {
+    const video = libs.filter(l => l.kind === 'movies' || l.kind === 'shows').map(l => l.id);
+    if (!video.length) { toast('Add a movie or TV library first'); return; }
+    edit({ id: `c-${Date.now().toString(36)}`, title: '', custom: true, rule: 'themed', libs: video }, true);
+  });
   body.querySelector('#p-sections-hidden').addEventListener('click', (e) => {
     const b = e.target.closest('[data-restore]');
     if (!b) return;
     const x = sections.find(s2 => s2.id === b.dataset.restore);
     cfg.hidden = cfg.hidden.filter(i => i !== x.id);
     x.hidden = false;
-    render(); store();
+    render(); storeNow();
   });
   body.querySelector('#p-sections-reset').addEventListener('click', async () => {
     let def;

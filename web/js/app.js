@@ -7,10 +7,11 @@ import { inAndroidApp, installAvailable, promptInstall } from './pwa.js';
 import { renderAuth, changePasswordDialog } from './auth.js';
 import { views } from './views.js';
 import { libraryMenu } from './admin.js';
-import { startRemote, stopRemote } from './remote.js';
-import { openPlayer, openLiveChannel, closePlayer, expandPlayer, minimizePlayer, playerIsLive, playerItem, playerMini, playerOpen, restoreMiniPlayer } from './player.js';
+import { deviceId, startRemote, stopRemote } from './remote.js';
+import { liveTo, openPlayer, openLiveChannel, closePlayer, expandPlayer, minimizePlayer, playerIsLive, playerItem, playerMini, playerOpen, playRouteSameItem, restoreMiniPlayer } from './player.js';
 import { ADMIN_TABS, renderSettingsPage } from './settings-shell.js';
-import { applyKeyWatch, initTv, inTvApp, changeServer } from './tv.js';
+import { applyKeyWatch, initTv, inTvApp, changeServer, placeRing, tvMode } from './tv.js';
+import { backToControl, keepPlace, pageDrawing, pageDrawn, turnPage } from './tv-place.js';
 import { runCleanups } from './extras.js';
 
 export const state = { user: null, server: null, libraries: [], prefs: {}, features: {}, languages: [] };
@@ -29,8 +30,10 @@ export function applyTheme(id) {
   if (id === 'redline') id = 'netflix';            // the theme was called Redline before 1.3.1
   const theme = THEMES.some(t => t.id === id) ? id : 'projector';
   document.documentElement.dataset.theme = theme;
-  // themes whose menu is a bar along the top rather than a column on the left
-  document.documentElement.classList.toggle('topnav', theme === 'netflix' || theme === 'hbo');
+  // Themes whose menu is a bar along the top rather than a column on the left. Not on a television (1.35.0):
+  // with a remote the menu has to be one press away from anywhere, and a bar at the top is as many presses as
+  // there are rows above you.
+  document.documentElement.classList.toggle('topnav', !tvMode() && (theme === 'netflix' || theme === 'hbo'));
   // The phone look has to be decided before anything reads --bg. html.nfx gives the Netflix theme a
   // different background from its own — #141414 on a tablet, pure black on a phone — and the Android
   // app paints its status and navigation bars from whatever --bg says. Read it first and the app was
@@ -88,8 +91,11 @@ const routes = [
   [/^\/item\/(\d+)$/, (m, q) => views.item(Number(m[1]), q)],
   [/^\/search$/, (m, q) => views.search(q)],
   [/^\/pick$/, (m, q) => views.pick(q)],
+  [/^\/collection\/(c-[\w-]+)$/, (m) => views.collection(m[1])],
   [/^\/person$/, (m, q) => views.person(q.get('name'))],
   [/^\/mylist$/, () => views.mylist()],
+  [/^\/outnow$/, (m, q) => views.outnow(q)],
+  [/^\/outnow\/(movie|show)\/(\d+)$/, (m) => views.outnowTitle(m[1], Number(m[2]))],
   [/^\/guide$/, (m, q) => views.guide(q)],
   // Server admin is part of Settings now; old addresses open the matching page
   [/^\/admin(?:\/(\w+))?$/, (m, q) => { location.replace(`#/settings/${ADMIN_TABS[m[1] || 'dashboard'] || 'dashboard'}${q.toString() ? `?${q}` : ''}`); }],
@@ -106,6 +112,7 @@ let lastViewKey = null;
 
 async function route() {
   if (!state.user) return;
+  if (tvMode()) turnPage();
   const { path, query } = parseHash();
   // A live channel keeps the /play/ prefix so the Android app still knows to go full screen.
   const live = path.match(/^\/play\/live\/(\d+)$/);
@@ -114,18 +121,21 @@ async function route() {
     // rather than starting it afresh — a restart drops the tuner and reopens it for no reason.
     if (playerIsLive() && playerItem() === Number(live[1])) {
       expandPlayer({ navigate: false });
+      if (query.has('at')) liveTo(Number(query.get('at')));          // from the guide: a programme of its past (1.40.0)
       return;
     }
     const hadView = !!lastViewKey;
     if (!hadView) await renderView('/', new URLSearchParams());
-    openLiveChannel(Number(live[1]), { returnTo: hadView ? 'back' : '#/' });
+    openLiveChannel(Number(live[1]), { at: query.get('at'), returnTo: hadView ? 'back' : '#/' });
     return;
   }
   const play = path.match(/^\/play\/(\d+)$/);
   if (play) {
     // the same title is already playing (e.g. back from the mini player): carry on, don't start it again
     if (playerOpen() && playerItem() === Number(play[1]) && !query.has('restart') && !query.has('t') && !query.has('file')) {
-      expandPlayer({ navigate: false });
+      // 1.26.14: and play it, unless this is only the player opening out — a request for the film
+      // must never leave it standing paused (the 2017 TV after a restart, 18 Nov).
+      playRouteSameItem();
       return;
     }
     const hadView = !!lastViewKey;
@@ -144,6 +154,10 @@ async function route() {
   await renderView(path, query);
 }
 
+// Two pages can be on their way at once: Back pressed while a slow page loads. The one asked for last wins,
+// whichever of them the server answers last (1.35.0).
+let drawing = 0, finished = 0, wanted = null;
+
 async function renderView(path, query) {
   const view = $('#view');
   for (const [re, fn] of routes) {
@@ -151,20 +165,58 @@ async function renderView(path, query) {
     if (m) {
       const key = path + '?' + query.toString();
       const samePage = lastViewKey && lastViewKey.split('?')[0] === path;
+      const mine = ++drawing, tv = tvMode();
+      wanted = { path, query, key };
       lastViewKey = key;
+      stopWaiting();
       runCleanups();          // stop theme music, trailers and scroll effects of the previous page
+      if (tv) pageDrawing();
       renderRail();
       try {
         await fn(m, query);
       } catch (err) {
-        mount(view, html`<div class="page"><div class="empty"><h3>This page didn't load</h3><p>${err.message}</p>
-          <button class="btn" onclick="location.reload()">Reload</button></div></div>`);
+        if (mine === drawing) notLoaded(view, err);
       }
-      if (!samePage && !keepScroll) { pageScrollTo(0); view.focus({ preventScroll: true }); }
+      if (mine !== drawing) {
+        if (finished === drawing && wanted.key !== key) { lastViewKey = null; renderView(wanted.path, wanted.query); }
+        return;
+      }
+      finished = mine;
+      if (tv && pageDrawn()) return;                  // back where you were
+      if (!samePage && !keepScroll) {
+        pageScrollTo(0);
+        // Not when the page has put the cursor somewhere itself: the search box lost it to this (1.33.0).
+        if (!view.contains(document.activeElement) || document.activeElement === view) view.focus({ preventScroll: true });
+      }
+      if (tv && !(samePage && backToControl())) placeRing();
       return;
     }
   }
   location.hash = '#/';
+}
+
+function notLoaded(view, err) {
+  const away = err.status === 0 || err.status >= 502;                 // the server, rather than the page
+  mount(view, html`<div class="page"><div class="empty"><h3>This page didn't load</h3><p>${err.message}</p>
+    ${away ? html`<p class="wait-note">LENTA keeps trying, and opens this page as soon as the server answers.</p>` : ''}
+    <button class="btn" onclick="location.reload()">Reload</button></div></div>`);
+  if (away) waitForServer(() => { const w = wanted; lastViewKey = null; renderView(w.path, w.query); });
+}
+
+// The server was restarted, or the network was not up yet: ask every three seconds, and go on by itself when it
+// answers (1.35.0). A television left on this page used to stay on it until somebody found the Reload button.
+let waiting = 0;
+function stopWaiting() { clearTimeout(waiting); waiting = 0; }
+function waitForServer(then) {
+  stopWaiting();
+  const ask = async () => {
+    const mine = waiting;
+    try { await api.get('/api/server'); } catch { if (mine === waiting) waiting = setTimeout(ask, 3000); return; }
+    if (mine !== waiting) return;                     // another page was opened meanwhile
+    waiting = 0;
+    then();
+  };
+  waiting = setTimeout(ask, 3000);
 }
 
 // A menu bar along the top (Netflix theme) with more libraries than fit: show one "Libraries" button instead.
@@ -195,6 +247,12 @@ export const restoringScroll = () => keepScroll;
 // Draw the page again (after editing details, refreshing metadata...) without losing your place: the page keeps
 // its scroll position, rows keep theirs, and a library loads as many pages as it had shown.
 export async function refreshView() {
+  if (tvMode()) {                       // a television puts the ring back as well, and draws only what is near it
+    keepPlace();
+    lastViewKey = null; keepScroll = true;
+    try { await route(); } finally { keepScroll = false; }
+    return;
+  }
   const y = pageY();
   const rows = [...document.querySelectorAll('.track')].map(t => t.scrollLeft);
   lastViewKey = null; keepScroll = true;
@@ -221,7 +279,7 @@ export function renderRail() {
   setViewer(u.username);
   // the phone header's page name (Netflix); pages without one (a title's page, Settings) have no header
   const lib = path.startsWith('/library/') ? state.libraries.find(l => `/library/${l.id}` === path) : null;
-  const headTitle = path === '/' ? 'Home' : lib ? lib.name : path === '/search' ? 'Search' : path === '/mylist' ? 'My List' : '';
+  const headTitle = path === '/' ? 'Home' : lib ? lib.name : path === '/search' ? 'Search' : path === '/mylist' ? 'My List' : path === '/outnow' ? 'Out Now' : '';
   mount(rail, html`
     <div class="brand-row">
       <a class="brand-mark-link" href="#/" title="Home" aria-label="${state.server?.name || 'LENTA'} — Home"><img class="brand-mark" src="img/lenta-mark.png" alt=""></a>
@@ -233,6 +291,7 @@ export function renderRail() {
     ${link('#/', active('/'), 'home', 'Home')}
     ${link('#/search', active('/search'), 'search', 'Search')}
     ${link('#/mylist', `${active('/mylist')} mobile-hide`, 'list', 'My list')}
+    ${link('#/outnow', `${active('/outnow')} mobile-hide`, 'film', 'Out Now')}
     ${state.libraries.length ? html`<div class="group">Libraries</div>` : ''}
     <div class="lib-list" id="lib-list">${state.libraries.map(l => html`<div class="lib-item" data-lib="${l.id}" ${u.is_admin && !isTouch() ? raw('draggable="true"') : ''}>
       ${link(`#/library/${l.id}`, path === `/library/${l.id}` ? 'active' : '', KIND_ICON[l.kind], l.name)}
@@ -247,7 +306,8 @@ export function renderRail() {
         <h1 class="mh-title">${headTitle}</h1>
       </div>
       ${state.libraries.length > 0 ? html`<nav class="mh-chips" aria-label="Libraries">${state.libraries.map(l =>
-        html`<a class="mh-chip ${path === `/library/${l.id}` ? 'on' : ''}" href="#/library/${l.id}">${l.name}</a>`)}</nav>` : ''}
+        html`<a class="mh-chip ${path === `/library/${l.id}` ? 'on' : ''}" href="#/library/${l.id}">${l.name}</a>`)}
+        <a class="mh-chip ${path.startsWith('/outnow') ? 'on' : ''}" href="#/outnow">Out Now</a></nav>` : ''}
     </header>
     <div class="tabbar" role="tablist" aria-label="Main">
       <a href="#/" class="tab-home ${active('/')}">${icon('home')}<span>Home</span></a>
@@ -284,7 +344,8 @@ function librariesSheet() {
     ${state.libraries.length ? state.libraries.map(l => html`<div class="sheet-lib ${path === `/library/${l.id}` ? 'active' : ''}">
       <a href="#/library/${l.id}">${icon(KIND_ICON[l.kind])}<span>${l.name}</span></a>
       ${u.is_admin ? html`<button class="lib-more" data-lib-menu="${l.id}" aria-label="${l.name} options">${icon('dots')}</button>` : ''}</div>`)
-      : html`<p class="sheet-empty">No libraries yet.${u.is_admin ? ' Add one in Settings › Libraries.' : ''}</p>`}</div>`, { title: 'Libraries' });
+      : html`<p class="sheet-empty">No libraries yet.${u.is_admin ? ' Add one in Settings › Libraries.' : ''}</p>`}
+    <div class="sheet-lib ${path.startsWith('/outnow') ? 'active' : ''}"><a href="#/outnow">${icon('film')}<span>Out Now</span></a></div></div>`, { title: 'Libraries' });
   sh.body.querySelectorAll('[data-lib-menu]').forEach(b => b.addEventListener('click', () => {
     const lib = state.libraries.find(l => l.id === Number(b.dataset.libMenu));
     sh.close();
@@ -400,7 +461,7 @@ export async function loadLibraries() {
 }
 
 async function signOut() {
-  await api.post('/api/auth/logout').catch(() => {});
+  await api.post('/api/auth/logout', { device_id: deviceId() }).catch(() => {});
   location.hash = '#/';
   location.reload();
 }
@@ -434,7 +495,9 @@ export async function startSession() {
 async function boot() {
   try {
     state.server = await api.get('/api/server');
+    stopWaiting();
   } catch (err) {
+    if (err.status === 0 || err.status >= 502) waitForServer(boot);
     mount($('#view'), html`<div class="auth"><div class="auth-inner"><img class="auth-logo" src="img/lenta-logo.png" alt="LENTA"><h1>${err.message}</h1>
       <button class="btn primary" onclick="location.reload()">Try again</button></div></div>`);
     $('#app').classList.add('bare');
@@ -467,6 +530,15 @@ window.addEventListener('lenta:signedout', () => {
   api.get('/api/server').then(s => { applyTheme(s.theme); renderAuth(s, startSession); });   // sign-in uses the server's default theme
 });
 initTv();
+// A television that was off, or on another input, comes back to a Home from hours ago: draw it again, in place.
+if (tvMode()) {
+  let away = 0;
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { away = Date.now(); return; }
+    if (away && Date.now() - away > 15 * 60000 && state.user && lastViewKey && parseHash().path === '/' && !playerOpen()) refreshView();
+    away = 0;
+  });
+}
 // the menu bar of some themes turns solid once the page is scrolled
 let scrolledNow = false;
 onPageScroll(() => {

@@ -8,6 +8,7 @@ import json
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 from . import auth, images, logs, metadata, safefetch
@@ -263,6 +264,58 @@ def _store_image(data: bytes) -> str:
     if not ext:
         raise HTTPException(400, "Use a JPG, PNG or WebP image")
     return images.save_local(data, ext)
+
+
+@router.post("/home/theme-art")
+async def upload_theme_art(request: Request):
+    """A themed section's own background: any picture, whole and sharp, made to the size the band needs.
+
+    Until 1.39.0 it was cut to one shape and blurred, as the painted ones are. A picture somebody chose is there to be seen."""
+    data = await request.body()
+    if not data:
+        raise HTTPException(400, "No file received")
+    ref, at = await run_in_threadpool(_fit_band, data)
+    return {"art": ref.split(":", 1)[1], "art_at": at}
+
+
+BAND = 2560              # wide enough for every screen here but a 4K one, and that one is told little from it
+
+
+def _fit_band(data: bytes) -> tuple[str, str]:
+    """The picture as the band needs it, and where in it the eye goes: a phone shows a part of a wide picture only."""
+    from PIL import Image, ImageChops, ImageFilter, ImageOps
+    if len(data) > 25 * 1024 * 1024:
+        raise HTTPException(400, "The image is larger than 25 MB")
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            if im.format not in ("JPEG", "PNG", "WEBP") or im.width * im.height > 80_000_000:
+                raise ValueError
+            im.draft("RGB", (BAND, BAND))
+            im = ImageOps.exif_transpose(im).convert("RGB")
+    except Exception:
+        raise HTTPException(400, "Use a JPG, PNG or WebP picture")
+    small = im.convert("L").resize((96, max(8, min(192, round(96 * im.height / im.width)))), Image.LANCZOS)
+    detail = ImageChops.difference(small, small.filter(ImageFilter.GaussianBlur(3))).filter(ImageFilter.GaussianBlur(6))
+    px, w = list(detail.tobytes()), detail.width
+    least = max(px) * 0.5
+    best = [(i % w, i // w, v) for i, v in enumerate(px) if v and v >= least]
+    mass = sum(v for *_, v in best)
+    at = (f"{round(100 * sum(x * v for x, _, v in best) / mass / (w - 1))} {round(100 * sum(y * v for _, y, v in best) / mass / (detail.height - 1))}"
+          if mass else "50 50")
+    # A small picture is made larger here, carefully and once, and not by every screen in its own way.
+    wide = min(BAND, max(1920, im.width))
+    if wide != im.width:
+        grown = wide > im.width
+        im = im.resize((wide, max(1, round(im.height * wide / im.width))), Image.LANCZOS)
+        if grown:
+            im = im.filter(ImageFilter.UnsharpMask(radius=1.6, percent=70, threshold=2))
+    if im.height > im.width:                                       # a portrait: the band could never show the rest
+        top = round((im.height - im.width) * int(at.split()[1]) / 100)
+        im = im.crop((0, top, im.width, top + im.width))
+        at = at.split()[0] + " 50"
+    out = io.BytesIO()
+    im.save(out, "JPEG", quality=90, optimize=True, progressive=True)
+    return images.save_local(out.getvalue(), ".jpg"), at
 
 
 class ArtBody(BaseModel):

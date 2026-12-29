@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import auth, images, metadata
+from . import auth, images, metadata, themes
 from .db import db, get_setting, jloads, now
 from .serialize import (CHILD_COUNT, EPISODE_JOIN, PHOTO_COVER, TOP_KIND, UNWATCHED_SHOW, card, cards,
                         file_info, states_for)
@@ -70,11 +70,28 @@ def libraries(user: dict = Depends(auth.current_user)):
 @router.get("/libraries/{library_id}/items")
 def library_items(library_id: int, sort: str = "added", genre: str | None = None, filter: str | None = None,
                   q: str | None = None, offset: int = 0, limit: int = Query(60, le=500),
+                  year_from: int | None = Query(None, ge=1870, le=2100),
+                  year_to: int | None = Query(None, ge=1870, le=2100),
+                  added_days: int | None = Query(None, ge=1, le=36500),
                   user: dict = Depends(auth.current_user)):
     lib = _library(library_id, user)
     kind = TOP_KIND[lib["kind"]]
     where = ["i.library_id = :lid", "i.kind = :kind"]
     params = {"lid": library_id, "kind": kind, "uid": user["id"], "limit": limit, "offset": offset}
+    added = SHOW_LATEST if kind == "show" else "i.added_at"
+    # 1.26.4 — years and "added in the last N days", for links such as Jarvis opens. The same meaning as
+    # /api/find's: inclusive years, a title with no year left out, a show added when its newest episode was.
+    if year_from is not None and year_to is not None and year_from > year_to:
+        raise HTTPException(400, "year_from is after year_to")
+    if year_from is not None:
+        where.append("i.year IS NOT NULL AND i.year >= :year_from")
+        params["year_from"] = year_from
+    if year_to is not None:
+        where.append("i.year IS NOT NULL AND i.year <= :year_to")
+        params["year_to"] = year_to
+    if added_days is not None:
+        where.append(f"{added} >= :added_since")
+        params["added_since"] = time.time() - added_days * 86400
     if genre:
         where.append("EXISTS (SELECT 1 FROM json_each(i.genres) g WHERE g.value = :genre)")
         params["genre"] = genre
@@ -93,7 +110,6 @@ def library_items(library_id: int, sort: str = "added", genre: str | None = None
                           "in_progress": f"{remaining} > 0 AND i.id IN (SELECT se.parent_id FROM items se JOIN "
                                          f"items e ON e.parent_id = se.id JOIN watch_state w ON w.item_id = e.id "
                                          f"WHERE w.user_id = :uid)"}[filter])
-    added = SHOW_LATEST if kind == "show" else "i.added_at"
     order = SORTS.get(sort, SORTS["added"]).format(added=added)
     clause = " AND ".join(where)
     with db() as con:
@@ -346,7 +362,7 @@ def _row_order(user: dict) -> list[str]:
         return []
 
 
-RULES = ("recent", "top", "shuffle", "genre", "channels")
+RULES = ("recent", "top", "shuffle", "genre", "channels", "themed")
 
 
 def _sections_config(user: dict) -> dict:
@@ -366,7 +382,10 @@ def _sections_config(user: dict) -> dict:
                                   "libs": [int(x) for x in c.get("libs") or [] if str(x).isdigit()],
                                   "rule": c.get("rule") if c.get("rule") in RULES else "recent",
                                   "genre": str(c.get("genre") or "")[:80],
-                                  "channels": [int(x) for x in c.get("channels") or [] if str(x).isdigit()]})
+                                  "channels": [int(x) for x in c.get("channels") or [] if str(x).isdigit()],
+                                  "order": c.get("order") if c.get("order") in ("mine", "watched") else "",
+                                  "themed": themes.clean(c["themed"] if isinstance(c.get("themed"), dict) else {})
+                                  if c.get("rule") == "themed" else None})
     if isinstance(cfg.get("titles"), dict):
         out["titles"] = {str(k): str(v)[:80] for k, v in cfg["titles"].items() if str(v).strip()}
     if isinstance(cfg.get("libs"), dict):
@@ -408,18 +427,35 @@ def _section_specs(user: dict, libs: list[dict], con) -> list[dict]:
     return specs
 
 
-def _channel_cards(ids: list[int]) -> list[dict]:
+WATCHED_DAYS = 90          # "most watched" is what is watched these months, not what was watched once
+
+
+def _channels_watched(con) -> dict[int, float]:
+    """Seconds each channel was watched lately, by everybody in the house together."""
+    return {r["channel_id"]: r["s"] for r in con.execute(
+        "SELECT channel_id, SUM(watched_s) AS s FROM plays WHERE kind = 'live' AND channel_id IS NOT NULL AND ended_at > ? GROUP BY channel_id",
+        (now() - WATCHED_DAYS * 86400,))}
+
+
+def _channel_cards(ids: list[int], order: str = "", con=None) -> list[dict]:
     """The chosen live channels, as cards a Home row can draw.
 
     Channels are not library items — they have no file, no year and no poster — so they are built here
-    rather than put through `cards`. The order is the provider's own numbering, not the order they were
-    ticked in, which is what the Live TV page shows and so what someone expects to see again.
+    rather than put through `cards`. The order is the provider's own numbering, which is what the Live TV
+    page shows, until another is chosen under Reorder (1.38.2): "mine", as they were put there, or
+    "watched", worked out each time Home is drawn, so that it follows what is watched.
     """
     from . import epg, livetv
     want = {int(i) for i in ids}
     if not want:
         return []
     chosen = [c for c in livetv.channels(include_hidden=False) if c["id"] in want]
+    if order == "mine":
+        at = {int(i): n for n, i in enumerate(ids)}
+        chosen.sort(key=lambda c: at[c["id"]])
+    elif order == "watched":
+        seen = _channels_watched(con)
+        chosen.sort(key=lambda c: -seen.get(c["id"], 0))          # those nobody watched stay as they are numbered
     # What is on, in one query per source rather than one per channel.
     guide: dict[int, dict] = {}
     by_source: dict[int, list[str]] = {}
@@ -433,7 +469,7 @@ def _channel_cards(ids: list[int]) -> list[dict]:
         out.append({"kind": "channel", "id": c["id"], "title": c["name"], "number": c.get("number"),
                     "provider": c.get("provider") or c.get("source_name") or "",
                     "radio": c.get("kind") == "radio",
-                    "art": f"/api/livetv/channels/{c['id']}/logo",
+                    "art": f"/api/livetv/channels/{c['id']}/logo", "back": c["back"],
                     "now": {"title": on["title"], "start": on["start"], "stop": on["stop"]} if on else None})
     return out
 
@@ -482,11 +518,55 @@ def home_sections(default: bool = False, user: dict = Depends(auth.current_user)
             f"SELECT g.value AS genre, COUNT(*) AS n FROM items i, json_each(i.genres) g "
             f"WHERE i.library_id IN ({','.join('?' * len(ids)) or 'NULL'}) AND i.kind IN ('movie','show') "
             f"GROUP BY g.value ORDER BY n DESC", ids)] if ids else []
-    keep = ("id", "title", "default_title", "default_libs", "type", "rule", "genre", "channels",
+    for r in rows:
+        if r.get("themed"):                 # when it is on Home, in words the page can print
+            got = themes.span(r["themed"])
+            r["dates"] = {"from": got[0].isoformat(), "to": got[1].isoformat(), "now": themes.showing(r["themed"])} if got else None
+    keep = ("id", "title", "default_title", "default_libs", "type", "rule", "genre", "channels", "order", "themed", "dates",
             "libs", "custom", "hidden", "renamed", "libs_changed", "provider_id", "media")
     return {"sections": [{k: r.get(k) for k in keep} for r in rows],
             "libraries": [{"id": l["id"], "name": l["name"], "kind": l["kind"]} for l in libs],
-            "genres": genres}
+            "genres": genres,
+            "themes": [{"id": k, **{f: t[f] for f in ("name", "title", "text")}, "season": bool(t["season"])}
+                       for k, t in themes.THEMES.items()]}
+
+
+class ThemedBody(BaseModel):
+    themed: dict
+    libs: list[int] = []
+    id: str = ""
+
+
+@router.get("/home/channels-watched")
+def channels_watched(user: dict = Depends(auth.admin_user)):
+    """For Settings › Home screen › Reorder: how long each channel was watched, by everybody together."""
+    with db() as con:
+        return {"days": WATCHED_DAYS, "watched": {str(k): round(v) for k, v in _channels_watched(con).items() if v > 0}}
+
+
+@router.post("/home/themed")
+def themed_titles(body: ThemedBody, user: dict = Depends(auth.current_user)):
+    """What a themed section would show, for the dialog that makes one. Nothing is saved."""
+    allowed = _libs(user)
+    libs = {i for i in body.libs[:200] if allowed is None or i in allowed}
+    ids = themes.find(themes.clean(body.themed), libs, body.id[:80])
+    with db() as con:
+        rows = _by_id(con, user, ids[:themes.SHOWN + 24])
+    got = cards(rows, user["id"])
+    return {"items": got[:themes.SHOWN], "more": got[themes.SHOWN:], "count": len(ids)}
+
+
+@router.get("/home/collection/{sid}")
+def themed_collection(sid: str, user: dict = Depends(auth.current_user)):
+    """Explore All: everything in a themed section, whether or not it is on Home today."""
+    c = next((c for c in _sections_config(user)["custom"] if c["id"] == sid and c["themed"]), None)
+    if not c:
+        raise HTTPException(404, "This section is not on Home any more")
+    allowed = _libs(user)
+    ids = themes.find(c["themed"], {i for i in c["libs"] if allowed is None or i in allowed}, sid)
+    with db() as con:
+        rows = _by_id(con, user, ids)
+    return {"id": sid, "title": c["title"], "themed": c["themed"], "items": cards(rows, user["id"])}
 
 
 @router.get("/home")
@@ -515,7 +595,7 @@ def _home_rows(user: dict, sections: bool = False):
         # viewer with no live TV of his own would be shown the owner's channels row. Drop it for him.
         live_ok = any(l["kind"] == "livetv" for l in libs)
         specs += [{"id": c["id"], "type": "custom", "rule": c["rule"], "genre": c["genre"], "title": c["title"],
-                   "libs": c["libs"], "channels": c["channels"], "custom": True}
+                   "libs": c["libs"], "channels": c["channels"], "order": c["order"], "themed": c["themed"], "custom": True}
                   for c in cfg["custom"] if c["rule"] != "channels" or live_ok]
         for sp in specs:
             sp["default_title"], sp["default_libs"] = sp["title"], [i for i in sp["libs"] if i in allowed]
@@ -543,8 +623,14 @@ def _home_rows(user: dict, sections: bool = False):
                     if mylist is None:
                         mylist = _watchlist(user)
                     row["items"] = [c for c in mylist if c.get("library_id") in lib_set]
+                elif sp.get("rule") == "themed":
+                    if not themes.showing(sp["themed"]):
+                        continue
+                    ids = themes.find(sp["themed"], lib_set, sp["id"])
+                    row["items"] = cards(_by_id(con, user, ids[:themes.SHOWN]), uid)
+                    row["style"], row["count"] = "themed", len(ids)
                 elif sp.get("rule") == "channels":
-                    row["items"] = _channel_cards(sp.get("channels") or [])
+                    row["items"] = _channel_cards(sp.get("channels") or [], sp.get("order") or "", con)
                     row["style"] = "channel"
                 elif t == "streaming":
                     from . import streaming
@@ -679,6 +765,8 @@ def item_detail(item_id: int, user: dict = Depends(auth.current_user)):
                                           (uid, item_id)).fetchone() is not None
         if kind in ("movie", "episode", "track"):
             out["files"] = _files(item_id)
+        if kind in ("movie", "episode"):
+            out["chosen"] = _chosen(con, uid, item)
         if kind == "movie":
             out.update(_play_target(item, uid))
             genres = jloads(item["genres"])
@@ -842,35 +930,166 @@ def watchlist(user: dict = Depends(auth.current_user)):
     return _watchlist(user, 500)
 
 
+# ---- the soundtrack and the version somebody picked (1.39.0) ---------------------------------
+
+class TracksBody(BaseModel):
+    audio_index: int | None = None      # null: back to what the settings say
+    file_id: int | None = None          # null: back to the best one
+
+
+def _sound_owner(con, item: dict) -> int:
+    """Whose choice of soundtrack holds here: a film's own, and for an episode its show's."""
+    if item["kind"] != "episode":
+        return item["id"]
+    row = con.execute("SELECT s.parent_id FROM items s WHERE s.id = ?", (item["parent_id"],)).fetchone()
+    return row["parent_id"] if row and row["parent_id"] else item["id"]
+
+
+def _chosen(con, uid: int, item: dict) -> dict:
+    get = lambda i: con.execute("SELECT audio, file_id FROM track_choice WHERE user_id = ? AND item_id = ?", (uid, i)).fetchone()
+    own, sound = get(item["id"]), get(_sound_owner(con, item))
+    return {"audio": (jloads(sound["audio"]) or None) if sound else None, "file_id": own["file_id"] if own else None}
+
+
+@router.put("/items/{item_id}/tracks")
+def set_tracks(item_id: int, body: TracksBody, user: dict = Depends(auth.current_user)):
+    """Remember a soundtrack or a version for this title. Only what the request names is changed."""
+    item = get_item(item_id, user)
+    if item["kind"] not in ("movie", "episode"):
+        raise HTTPException(400, "Only films and episodes have soundtracks to choose from")
+    files = {f["id"]: f for f in _files(item_id)}
+    given = body.model_fields_set
+    if body.file_id is not None and body.file_id not in files:
+        raise HTTPException(404, "This title has no such file")
+    put = ("INSERT INTO track_choice(user_id, item_id, {c}, updated_at) VALUES(?, ?, ?, ?) "
+           "ON CONFLICT(user_id, item_id) DO UPDATE SET {c} = excluded.{c}, updated_at = excluded.updated_at")
+    with db() as con:
+        if "audio_index" in given:
+            said = None
+            if body.audio_index is not None:
+                where = [files[body.file_id]] if body.file_id else list(files.values())
+                a = next((a for f in where for a in f["audio"] if a["index"] == body.audio_index), None)
+                if not a:
+                    raise HTTPException(404, "This title has no such soundtrack")
+                # What it is, not only where it lies: the next episode may keep it in another place.
+                said = json.dumps({k: a[k] for k in ("index", "lang", "codec", "channels", "title")}, ensure_ascii=False)
+            con.execute(put.format(c="audio"), (user["id"], _sound_owner(con, item), said, now()))
+        elif "file_id" in given:            # beside a soundtrack it only says which file that one is in
+            con.execute(put.format(c="file_id"), (user["id"], item_id, body.file_id, now()))
+        return {"ok": True, "chosen": _chosen(con, user["id"], item)}
+
+
 # ---- search & people ---------------------------------------------------------------
 
-@router.get("/search")
-def search(q: str, user: dict = Depends(auth.current_user)):
-    q = q.strip()
-    if len(q) < 2:
-        return {"query": q, "titles": [], "episodes": [], "tracks": [], "people": []}
+def _libs(user: dict) -> set | None:
+    allowed = auth.allowed_libraries(user)
+    return None if allowed is None else set(allowed)
+
+
+def _by_id(con, user: dict, ids: list[int]) -> list:
+    """The rows for these titles, in this order, leaving out anything the caller may not see."""
+    if not ids:
+        return []
     where, params = auth.library_filter(user, "i.library_id")
-    params = {**params, "q": f"%{q}%", "start": f"{q}%", "uid": user["id"]}
+    marks = ",".join(str(int(i)) for i in ids)
+    got = {r["id"]: r for r in con.execute(f"SELECT {_top_columns('show')} FROM items i WHERE {where} AND i.id IN ({marks})",
+                                           {**params, "uid": user["id"]})}
+    return [got[i] for i in ids if i in got]
+
+
+@router.get("/search")
+def search(q: str = "", kind: str = "", unwatched: bool = False, genre: str = "", library: int | None = None,
+           limit: int = Query(40, ge=1, le=300), user: dict = Depends(auth.current_user)):
+    """1.33.0: the matching is search.py's. The five fields this always answered with are unchanged; `total`,
+    `kinds`, `corrected`, `top` and `channels`, and `match` on a title, are additions beside them."""
+    from . import search as engine
+    q = q.strip()[:200]
+    if kind not in ("", *engine.TITLES):
+        raise HTTPException(400, "Unknown kind")
+    out = {"query": q, "titles": [], "episodes": [], "tracks": [], "people": [], "channels": [],
+           "total": 0, "kinds": {}, "corrected": None, "top": None}
+    libs = _libs(user)
+    if library is not None:                 # one library only: Settings › Home screen, adding titles to a themed section
+        libs = {library} if libs is None or library in libs else set()
+    if genre:
+        found = engine.in_genre(genre, libs)
+    elif len(q) < 2:
+        return out
+    else:
+        found = engine.search(q, libs)
+    where, params = auth.library_filter(user, "i.library_id")
+    titles, kinds = found["titles"], found["kinds"]
     with db() as con:
-        titles = con.execute(
-            f"SELECT {_top_columns('show')} FROM items i WHERE {where} AND i.kind IN ('movie','show','album','book','photoalbum') "
-            f"AND (i.title LIKE :q OR i.original_title LIKE :q OR i.artist LIKE :q) "
-            f"ORDER BY (i.title LIKE :start) DESC, i.rating DESC NULLS LAST LIMIT 40", params).fetchall()
-        episodes = con.execute(f"{EPISODE_JOIN} WHERE e.kind = 'episode' AND e.title LIKE :q AND "
-                               f"{where.replace('i.library_id', 'e.library_id')} LIMIT 12", params).fetchall()
-        tracks = con.execute(f"SELECT i.*, a.title AS album_title FROM items i JOIN items a ON a.id = i.parent_id "
-                             f"WHERE i.kind = 'track' AND i.title LIKE :q AND {where} LIMIT 12", params).fetchall()
-        people = con.execute(
-            f"SELECT json_extract(c.value, '$.name') AS name, MAX(json_extract(c.value, '$.profile')) AS profile, "
-            f"COUNT(*) AS n FROM items i, json_each(i.extra, '$.cast') c WHERE {where} "
-            f"AND json_extract(c.value, '$.name') LIKE :q GROUP BY name ORDER BY n DESC LIMIT 10", params).fetchall()
-    return {
-        "query": q,
-        "titles": cards(titles, user["id"]),
-        "episodes": cards(episodes, user["id"]),
-        "tracks": [{**card(t), "album_title": t["album_title"]} for t in tracks],
-        "people": [{"name": p["name"], "profile": images.url(p["profile"]), "count": p["n"]} for p in people],
-    }
+        if unwatched:
+            seen = {r[0] for r in con.execute("SELECT item_id FROM watch_state WHERE user_id = ? AND completed = 1", (user["id"],))}
+            shows = [f.id for f in titles if kinds[f.id] == "show"]
+            done = {r["id"] for r in _by_id(con, user, shows) if not r["unwatched"]}
+            titles = [f for f in titles if f.id not in seen and f.id not in done]
+        counts: dict[str, int] = {}
+        for f in titles:
+            counts[kinds[f.id]] = counts.get(kinds[f.id], 0) + 1
+        if kind:
+            titles = [f for f in titles if kinds[f.id] == kind]
+        rows = _by_id(con, user, [f.id for f in titles[:limit]])
+        ep_ids = ",".join(str(f.id) for f in found["episodes"][:12])
+        episodes = {r["id"]: r for r in con.execute(
+            f"{EPISODE_JOIN} WHERE e.id IN ({ep_ids}) AND {where.replace('i.library_id', 'e.library_id')}", params)} if ep_ids else {}
+        tr_ids = ",".join(str(f.id) for f in found["tracks"][:12])
+        tracks = {r["id"]: r for r in con.execute(
+            f"SELECT i.*, a.title AS album_title FROM items i JOIN items a ON a.id = i.parent_id "
+            f"WHERE i.id IN ({tr_ids}) AND {where}", params)} if tr_ids else {}
+    by_id = {f.id: f for f in titles}
+    out["titles"] = cards(rows, user["id"])
+    for c, r in zip(out["titles"], rows):
+        if not genre:
+            c["match"] = engine.reason(by_id[r["id"]], dict(r))
+    out["episodes"] = cards([episodes[f.id] for f in found["episodes"] if f.id in episodes], user["id"])
+    out["tracks"] = [{**card(tracks[f.id]), "album_title": tracks[f.id]["album_title"]} for f in found["tracks"] if f.id in tracks]
+    out["people"] = [{"name": p["name"], "profile": images.url(p["profile"]), "count": p["count"], "role": p["role"]}
+                     for p in found["people"][:10]]
+    out["total"], out["kinds"], out["corrected"] = sum(counts.values()), counts, found["corrected"]
+    if q and not genre:
+        out["channels"] = _channels_named(q, user)
+    # One title that is plainly the answer is shown large, with its Play button.
+    first = by_id[rows[0]["id"]] if rows and q and not genre else None
+    lead = first.score - max((by_id[r["id"]].score for r in rows[1:2]), default=0) if first else 0
+    if first and rows[0]["kind"] in ("movie", "show") and (first.score >= 250 or (first.score >= 180 and lead >= 60)):
+        out["top"] = _hero_card(dict(rows[0]), user["id"])
+    return out
+
+
+def _channels_named(q: str, user: dict) -> list[dict]:
+    """Live TV channels by name, for an account that may watch live TV."""
+    where, params = auth.library_filter(user, "id")
+    with db() as con:
+        if not con.execute(f"SELECT 1 FROM libraries WHERE kind = 'livetv' AND {where} LIMIT 1", params).fetchone():
+            return []
+        said = q.casefold()
+        ids = [r["id"] for r in con.execute("SELECT id, name FROM tv_channels WHERE hidden = 0")
+               if said in (r["name"] or "").casefold()]
+    return _channel_cards(ids)[:12] if ids else []
+
+
+@router.get("/search/start")
+def search_start(user: dict = Depends(auth.current_user)):
+    """What the search page shows before anything is typed: genres with a picture each, and familiar faces."""
+    from . import search as engine
+    got = engine.start(_libs(user))
+    ids = {i for g in got["genres"] for i in g["best"]}
+    where, params = auth.library_filter(user, "library_id")
+    with db() as con:
+        rows = {r["id"]: r for r in con.execute(
+            f"SELECT id, genres, backdrop, poster FROM items WHERE {where} AND id IN ({','.join(map(str, ids))})", params)} if ids else {}
+    used, genres = set(), []
+    for g in got["genres"]:                 # a picture each, and never the same one twice
+        art = next((rows[i] for i in g["best"] if i in rows and i not in used and (rows[i]["backdrop"] or rows[i]["poster"])), None)
+        if art:
+            used.add(art["id"])
+        r = art or next((rows[i] for i in g["best"] if i in rows), None)
+        name = next((n for n in jloads(r["genres"]) if engine._fold(n) == g["key"]), None) if r else None
+        genres.append({"name": name or g["key"].title(), "count": g["count"],
+                       "backdrop": images.url(art["backdrop"]) if art else None, "poster": images.url(art["poster"]) if art else None})
+    return {"genres": genres, "people": [{**p, "profile": images.url(p["profile"])} for p in got["people"]]}
 
 
 CREW_ROLES = (("directors", "Director"), ("creators", "Creator"), ("writers", "Writer"), ("composer", "Music"),

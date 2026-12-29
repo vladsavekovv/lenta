@@ -147,15 +147,15 @@ check(f"BNT 1 has three in the next three hours: {[p['title'] for p in win['1:40
       len(win["1:4001:4124"]) == 3)
 check("in time order", win["1:4001:4124"] == sorted(win["1:4001:4124"], key=lambda p: p["start"]))
 
-print("\n8. what has finished and gone cold is dropped")
-epg.harvest(FakeTuner([eit(dvb.EIT_NOW_NEXT, 4124, [event(0x1009, at(-9 * 60), 30, "Снощи")])]), sid, seconds=1)
+print("\n8. what has finished and gone cold is dropped")         # a day is kept since 1.40.0, to be watched back
+epg.harvest(FakeTuner([eit(dvb.EIT_NOW_NEXT, 4124, [event(0x1009, at(-28 * 60), 30, "Снощи")])]), sid, seconds=1)
 everything = epg.window(sid, ["1:4001:4124"], 0, time.time() + 86400)["1:4001:4124"]
-check("a programme that finished hours ago is not even stored",
+check("a programme that finished more than a day ago is not even stored",
       not any(p["title"] == "Снощи" for p in everything))
 with db.db() as con:
     con.execute("INSERT INTO tv_programmes (source_id, uid, event_id, start, stop, title, updated_at) "
                 "VALUES (?,?,?,?,?,?,?)",
-                (sid, "1:4001:4124", 0x9999, time.time() - 99999, time.time() - 90000, "Old", time.time()))
+                (sid, "1:4001:4124", 0x9999, time.time() - 99999, time.time() - 97200, "Old", time.time()))
 swept = epg.expire()
 check(f"and one that aged in the table is swept up: {swept} removed", swept == 1)
 check("sweeping again finds nothing left to do", epg.expire() == 0)

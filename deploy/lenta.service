@@ -3,6 +3,8 @@ Description=LENTA Media Server
 Documentation=file:///opt/lenta/docs/INSTALL.md
 After=network-online.target remote-fs.target
 Wants=network-online.target
+# Tried again for as long as it takes: the network storage may be back in an hour.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -12,6 +14,8 @@ Group=@SERVICE_GROUP@
 # GPU access comes from this user's membership in the existing video/render groups.
 EnvironmentFile=/etc/lenta/lenta.env
 WorkingDirectory=/opt/lenta/server
+# Not before the data folder is there: on a network share that is not mounted yet, LENTA would begin an empty library.
+ExecStartPre=/usr/bin/test -d "@DATA_DIR@"
 ExecStart=/opt/lenta/venv/bin/python -m lenta
 Restart=on-failure
 RestartSec=5
@@ -21,8 +25,10 @@ NoNewPrivileges=true
 ProtectSystem=full
 ProtectHome=read-only
 PrivateTmp=true
-# Filled in from LENTA_DATA_DIR (and LENTA_TRANSCODE_DIR when it lives elsewhere).
-ReadWritePaths=@DATA_DIR@@EXTRA_RW@
+# Filled in only with a data or transcode folder that the two lines above would make read-only (under /home, for
+# example). Any other folder is writable as it is, and naming it here pins the disk that was mounted at the moment LENTA
+# started: a network share mounted again later was never seen, only the dead one (1.38.5).
+ReadWritePaths=@READ_WRITE@
 
 # None of the below changes what LENTA can do; they decide how far a compromise of it could reach.
 # LENTA is a Python web server that reads files, talks to ffmpeg and opens sockets — it needs no

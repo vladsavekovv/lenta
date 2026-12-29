@@ -2,7 +2,7 @@
 import { api } from './api.js';
 import { renderLiveTv } from './livetv.js';
 import { renderStreaming } from './streaming.js';
-import { openEditor, refreshMetadata } from './editor.js';
+import { adminBase, isOutnowId, openEditor, refreshMetadata } from './editor.js';
 import { state, loadLibraries, refreshView, renderRail, THEMES } from './app.js';
 import {
   $, confirmDialog, esc, fmtAgo, fmtBytes, fmtTime, html, icon, img, KIND_ICON, modal, mount, popMenu, raw, toast,
@@ -557,6 +557,7 @@ const SCOPE_TEXT = {
   watch: ['Play and control', 'find titles by name, start them, pause, move them between devices — ids only'],
   titles: ['Titles and details', 'titles, years, descriptions, artwork and photos (data from TMDB: for your own use, never for training)'],
   library: ['Watched and My list', 'mark titles watched and add them to My list'],
+  activity: ['Everybody\'s activity', 'read what every user watched, where and for how long, and the assistants\' own usage — reading only (administrator accounts only)'],
   admin: ['Look after LENTA', 'scan libraries, refresh metadata and read the server\'s health (administrator accounts only)'],
 };
 
@@ -732,7 +733,9 @@ function matchDialog(item, done) {
     try {
       const yr = box.querySelector('#my').value.trim();
       query = box.querySelector('#mq').value;
-      const results = await api.get(`/api/admin/match?item_id=${item.id}&query=${encodeURIComponent(query)}${yr ? `&year=${yr}` : ''}`);
+      const results = await api.get(isOutnowId(item.id)    // an Out Now title has its own Fix match (1.28.0)
+        ? `${adminBase(item.id)}/match?query=${encodeURIComponent(query)}${yr ? `&year=${yr}` : ''}`
+        : `/api/admin/match?item_id=${item.id}&query=${encodeURIComponent(query)}${yr ? `&year=${yr}` : ''}`);
       mount(res, results.length ? results.map(r => html`<button class="match-result${book ? ' book' : ''}" ${book ? raw(`data-book="${esc(r.book_id)}" data-source="${esc(r.source)}"`) : raw(`data-tmdb="${esc(r.tmdb_id)}"`)}>
         ${r.poster ? html`<img src="${img(r.poster, 92)}" alt="">` : html`<span class="ph"></span>`}
         <span><b>${r.title}</b>${r.year ? ` (${r.year})` : ''}${r.authors?.length ? html`<div class="sub">${r.authors.join(', ')}${r.source === 'openlibrary' ? ' · Open Library' : ''}</div>` : ''}<p class="clamp-3">${r.overview || ''}</p></span></button>`)
@@ -745,7 +748,7 @@ function matchDialog(item, done) {
     if (!b) return;
     b.disabled = true;
     try {
-      await api.post(`/api/admin/items/${item.id}/match`, b.dataset.book
+      await api.post(`${adminBase(item.id)}/match`, b.dataset.book
         ? { book_id: b.dataset.book, source: b.dataset.source, query } : { tmdb_id: Number(b.dataset.tmdb) });
       m.close(); toast('Match applied'); done();
     } catch (ex) { toast(ex.message, 'error'); b.disabled = false; }

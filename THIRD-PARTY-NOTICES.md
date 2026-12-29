@@ -11,6 +11,7 @@ license and terms, and every license file they require is included next to them.
 | [hls.js](https://github.com/video-dev/hls.js) | `web/vendor/hls.min.js` | Apache License 2.0 (`web/vendor/hls.LICENSE`, full text in `web/vendor/APACHE-2.0.txt`) |
 | [Golos Text](https://github.com/googlefonts/golos-text) font | `web/fonts/golos-text-*.woff2` | SIL Open Font License 1.1 (`web/fonts/OFL.txt`) |
 | [Oswald](https://github.com/googlefonts/OswaldFont) font | `web/fonts/oswald-*.woff2` | SIL Open Font License 1.1 (`web/fonts/OFL.txt`) |
+| [Forum](https://fonts.google.com/specimen/Forum) and [Underdog](https://fonts.google.com/specimen/Underdog) fonts | `web/fonts/forum-*.woff2`, `web/fonts/underdog-*.woff2` | SIL Open Font License 1.1 (`web/fonts/OFL.txt`) |
 | Outlines of the digits 0–9 from Golos Text | the large *Top 10* numbers in `web/js/ui.js` | SIL Open Font License 1.1 (`web/fonts/OFL.txt`) |
 | [core-js](https://github.com/zloirock/core-js) | bundled into `web/legacy/app.js` and `web/legacy/mid.js` (the versions for older TVs) | MIT (`web/legacy/core-js.LICENSE`) |
 

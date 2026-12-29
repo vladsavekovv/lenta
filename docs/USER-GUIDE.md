@@ -7,7 +7,10 @@ Everything LENTA can do once it is installed. New here? Start with the
 - [Organising files](#organising-files)
 - [Audiobooks](#audiobooks)
 - [Phones and tablets](#phones-and-tablets-the-lenta-app)
-- [Live TV](#live-tv) · [the programme guide](#the-programme-guide) · [your own channels on Home](#your-own-channels-on-home)
+- [Live TV](#live-tv) · [from the internet](#live-tv-from-the-internet) · [going back in a channel](#going-back-in-a-channel) · [the programme guide](#the-programme-guide) · [your own channels on Home](#your-own-channels-on-home)
+- [Search](#search)
+- [Themed sections on Home](#themed-sections-on-home)
+- [Out Now and Coming soon](#out-now-and-coming-soon)
 - [Streaming services](#streaming-services)
 - [Libraries](#libraries-in-the-menu)
 - [Looks](#looks-seven-dark-themes)
@@ -15,7 +18,7 @@ Everything LENTA can do once it is installed. New here? Start with the
 - [Subtitles](#subtitles)
 - [Trailers and theme music](#trailers-and-theme-music)
 - [Metadata, artwork and the About panel](#metadata)
-- [Users](#users)
+- [Users](#users) · [Activity](#activity) · [voice assistants](#voice-assistants-and-automations)
 - [API](#api)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 
@@ -186,8 +189,9 @@ with AAC sound is passed straight through; the older MPEG-2 and MPEG-audio chann
 play, are re-encoded on the way — on the graphics card if the server has one. What a channel is made of is
 read from the stream's own programme table before anything starts, so nothing is re-encoded needlessly.
 
-There is no seek bar, nothing to skip and no resume position, because a broadcast has none of those; a
-**LIVE** badge sits where the clock would be. The mini player works as it does for a film.
+A channel from the tuner has no seek bar, nothing to skip and no resume position, because a broadcast has none of
+those; a **LIVE** badge sits where the clock would be. A channel from an internet provider may have one: see
+[going back in a channel](#going-back-in-a-channel). The mini player works as it does for a film.
 
 **How many at once.** One input can only sit on one frequency, so a twin tuner like the WinTV-dualHD shows
 **two different channels at once** — with any number of people watching each. Everyone on the same channel
@@ -205,9 +209,46 @@ moment a viewer needs it.
 it uses the stick's other input if one is free, and otherwise says who is watching. Watching is refused the
 same way while that stick is mid-scan.
 
+### Live TV from the internet
+
+![The Live TV page](images/livetv-page.jpg)
+
+*Settings › Live TV › Add a playlist*: paste the M3U address your provider gave you, or an Xtream Codes login, and leave
+*Put it in place of …* ticked. Use a list you have the right to watch.
+
+- **One Live TV, one provider at a time.** The new one takes the place of the old one: a backup is made first, and the old
+  channels, numbers, guide and Home rows step aside and are kept. **Use this one instead** brings them back with one press.
+- **Each channel once, in its best quality.** Copies for slow lines, the ordinary picture where there is an HD one, 4K where
+  there is an HD one, adult channels and test channels start hidden. *Settings › Live TV* shows any of them.
+- **Only the LENTA server speaks to the provider.** Channels, logos and guide reach your devices from LENTA and from nowhere
+  else. The address you pasted works like a password, so it is shown on no page, given to no device and written in no log.
+- **As many channels at once as you have addresses**, one per line in the playlist's settings. Any number of people can watch
+  the same channel on one. When all are taken, LENTA says which channels are on.
+- **A channel that breaks off comes back by itself.** With a graphics card LENTA converts these channels, because strict
+  screens refuse many of them as they are sent; *Send the picture on as it comes*, in the playlist's ⋮ menu, switches that off.
+
+### Going back in a channel
+
+![A channel watched from the beginning of the programme](images/livetv-back.jpg)
+
+If the provider keeps the past of a channel and says so in its list (players call it catch-up or time shift), LENTA can go
+back in it, **up to 24 hours**. A small clock with an arrow marks those channels.
+
+- **⏮ From the beginning** starts the programme that is on again; pressed once more, the one before it. **⏭** is the next one.
+- **Back 10 and forward 30 seconds**, or press anywhere on the bar, which shows the time of day.
+- **LIVE** says you are watching the present. Behind it, the same place says how far behind you are: press it to go back to
+  live. On a phone this is in the **⋮** menu.
+- **Pause** for as long as you like. After a minute LENTA gives the place at the provider back; Play goes on from where it stood.
+- **On a television**, ◀ and ▶ go back and forward and ▼ goes to the buttons.
+- **From the guide**: go *Earlier*, press a programme that has been on, *From the beginning*.
+
+Watching the past takes the same place at the provider as watching live. Tuner channels cannot go back: nobody keeps a
+broadcast.
+
 ### The programme guide
 
-**What is on comes from the broadcast**, not from a listings service: there is nothing to sign up for, no key
+**With a tuner, what is on comes from the broadcast**, not from a listings service (with an internet provider it comes from
+that provider, twice a day, through LENTA): there is nothing to sign up for, no key
 to paste and nothing to keep paying. Every transmission carries its own schedule alongside the picture, and
 LENTA reads it.
 
@@ -223,8 +264,9 @@ watching* and *Tune spare inputs to collect the rest* — and that page says how
 
 **Where you see it.** What is on now appears under every channel, in the library and on Home. The **Guide**
 page — *What's on*, at the top of the Live TV library — shows the usual grid, with *Earlier*, *Now* and
-*Later* to move through it and a line marking the present. The guide survives a rescan, and anything more
-than six hours past is forgotten.
+*Later* to move through it and a line marking the present. The guide survives a rescan and keeps
+the last day, which is what lets you [go back](#going-back-in-a-channel). On a television, the *Size* slider makes it
+larger or smaller.
 
 ### Your own channels on Home
 
@@ -275,7 +317,48 @@ then every frequency it tries with the lock, signal strength and quality — and
 that frequency carries. It ends with what to do about whatever it found.
 
 **The channel list.** Everything found is in one list in *Settings › Live TV*, in the provider's order. **Hide**
-keeps a channel out of the Live TV library without deleting it. Playing a channel comes in the next step.
+keeps a channel out of the Live TV library without deleting it.
+
+## Search
+
+![Searching for 80s horror](images/search.jpg)
+
+Type words in any order. LENTA looks for them in titles (translated ones too), people, genres, years, topics and
+descriptions, so "80s horror", "nolan space" or "hanks war" find what they should. A misspelled word is put right, and the page
+says so. The plain answer comes first and large, with its Play button; everything else says why it is there. Filters narrow it to
+films, shows or what you haven't watched. Channels are found as well. Nothing is sent anywhere: the search runs on your server.
+
+## Themed sections on Home
+
+![The Holiday Wonderland section](images/themed-holiday.jpg)
+
+Wide bands with a background of their own. *Settings › Home screen › New themed section*:
+
+1. **Pick a theme**: Christmas, Halloween, Easter, Valentine's Day, New Year, or your own.
+2. **Say what belongs in it.** *Find titles for me* fills it by rules: what the films are about, their genres and names. For a
+   theme of your own, write it in plain words: "World War II films", "boxing", "80s action".
+3. **Make it yours.** Take out what doesn't belong; **Add titles** opens your libraries as small posters. Drag the films into
+   the order you want: with the mouse, by holding a finger on one, or with a remote by pressing a film and then its place.
+4. **When to show it**: only around the holiday (Easter is the Orthodox one, worked out for each year), between two dates, or all year.
+5. **Background**: ours, or a picture of yours. LENTA fits it, whatever its size, and keeps the part worth seeing in view on a phone.
+
+![The editor of a themed section](images/themed-editor.jpg)
+
+Twelve titles at most stand on Home; *Explore All* shows the rest.
+
+## Out Now and Coming soon
+
+![Out Now](images/out-now.jpg)
+
+**Out Now**, in the menu after My list, shows the films and series of the last month that are **not** on your server, from the USA,
+Canada and Europe. A title disappears from it the day it lands in a library. **Coming soon** is the year ahead, most anticipated
+first.
+
+- Narrow by genre, country, year and films or series; sort by date, name, rating or popularity.
+- Put a title on **My list**, and its release date is checked every day.
+- A series counts when it begins and when a new season starts. One you have appears only for a season you don't have.
+- Popularity is TMDB's (votes, page views, watchlists), not viewing figures. The list is fetched once a day with your own TMDB
+  key, so the page never waits for the internet.
 
 ## Phones and tablets (the LENTA app)
 
@@ -357,6 +440,9 @@ their ⋯ menu). The order is the same for everyone and also sets the order of t
 The ⋯ next to each library (shown on hover) offers **Scan library files**, **Refresh all metadata** (fields you
 locked stay as they are), **Fix missing metadata…** (the titles in that library without a match, with *Search
 again* for just that library) and **Edit library…** (name and folders).
+
+**Genre tiles.** An administrator can put a row of genres on top of a library (*Settings › Libraries › Libraries sections*),
+the commonest ones or your own choice in your own order. Each tile wears the artwork of its best-rated title and opens the genre.
 
 ## Libraries: picture style, size and views
 
@@ -540,6 +626,17 @@ Then:
 - **Player:** Audio & subtitles › *Search online…*. A downloaded track switches on straight away.
 - **Automatic:** when you press Play and no track exists in your subtitle language, LENTA fetches the best
   one. A subtitle made for your exact file (matched by file hash) wins; then the most downloaded.
+
+**From a file.** *Add from a file* on the media page, or *Upload…* in the player's subtitle menu, takes one subtitle file (.srt, .vtt,
+.ass, .ssa, .sub) or an archive of them (**.zip, .rar, .7z**). The language is read from the file's name where it says one. A
+season's archive opened on an episode keeps only that episode's file.
+
+**Try another.** If the one that came doesn't fit, *Search online…* lists the other results to choose from.
+
+**Video and Audio**, the two buttons after Subtitles, say what a film is made of and let you choose the soundtrack before it
+starts. Your choice is remembered for that film, and for a series for the whole series; *Choose automatically again* takes it back.
+
+![Choosing the soundtrack](images/audio-choice.jpg)
 
 Downloads are stored in `subtitles/` inside the data folder (your media folders stay read-only) and shared by all
 users. Windows-1251 Cyrillic and other legacy encodings are detected automatically.
@@ -740,9 +837,34 @@ field and let TMDB fill it again. Refreshing a season or an episode refreshes it
 **Admin → Users**: add viewers, limit them to specific libraries, or make them administrators.
 Each user has their own watch progress, Continue watching, Next up and My list.
 
+Signing out ends the session of that browser only. Changing the password ends all of them.
+
+## Activity
+
+![The Activity page](images/activity.jpg)
+
+*Settings › Activity*, for administrators: who is watching now and how it is sent to them, hours by day and by hour of the week,
+what was watched most, on which screens, how long each device waits for a picture and where it stands still. Each user has a page
+of their own, down to a single evening.
+
+- **What counts is the time the picture moved**, not the time a film stood paused.
+- **Every user has *My activity*** with their own numbers and nobody else's, and it says that the administrator can see them too.
+- It is kept in your database and sent nowhere. A history can be taken away as a table, and one user's can be deleted.
+
+## Voice assistants and automations
+
+*Settings › Server › Assistants* makes a key for one program and one account. Signing out does not end it; removing it does. It is
+shown once, and what it may do is ticked when it is made: play and control, titles and details, watched and My list, look after
+LENTA, everybody's activity. No key can delete anything, or change users, settings or keys.
+
+A program sends it as `Authorization: Bearer <key>`. `GET /api/capabilities` says what it can use, `GET /api/contract` is the
+machine-readable description of every request, and `GET /api/events` is a live stream of what happens. It can find a film or a channel
+by spoken name, start it on any screen that has LENTA open, pause, seek, change subtitles and soundtrack, and move it to another
+screen.
+
 ## API
 
-Interactive API docs: `http://<server>:8484/api/docs`. Every endpoint accepts the session
+Interactive API docs: `http://<server>:8484/api/docs`, switched on with `LENTA_API_DOCS=1`. Every endpoint accepts the session
 cookie or `Authorization: Bearer <token>`. Stream URLs also accept `?token=` so external
 players (VLC, mpv) can open them.
 

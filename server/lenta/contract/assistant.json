@@ -2,7 +2,7 @@
  "$schema": "https://json-schema.org/draft/2020-12/schema",
  "title": "LENTA assistant contract",
  "description": "What a program working LENTA for someone (Jarvis) may call, and exactly what comes back. LENTA's tests/test_contract.py calls every endpoint here and validates every answer against it; the program's own tests compare their copy with GET /api/contract. `contract` rises only when something is removed or renamed; added endpoints or optional fields keep it.",
- "lenta": "1.26.3",
+ "lenta": "1.40.1",
  "contract": 1,
  "auth": {
   "header": "Authorization: Bearer lk_…",
@@ -17,6 +17,7 @@
   "watch": "find, play and control players, libraries, channels and the guide — ids and numbers",
   "titles": "titles, years, details, artwork and photos (TMDB data: personal, non-commercial, never for training)",
   "library": "mark watched, My list",
+  "activity": "what every user watched and the assistants' own usage, reading only (administrator accounts only; 1.38.0)",
   "admin": "scans, metadata refreshes, /api/health (administrator accounts only)"
  },
  "errors": {
@@ -125,7 +126,8 @@
     "year_to": "a year, inclusive (1.26.3). A title with no known year is left out when either is given",
     "no_genre": "genre names to leave out, comma-separated, at most 10; Bulgarian words too (1.26.3)",
     "library": "library ids, comma-separated: pick only from these (1.26.3)",
-    "no_library": "library ids, comma-separated: leave their titles out, and the same film kept elsewhere (1.26.3)"
+    "no_library": "library ids, comma-separated: leave their titles out, and the same film kept elsewhere (1.26.3)",
+    "added_days": "whole days: only titles added to LENTA in the last N days, a show by its newest episode (1.26.4)"
    },
    "response": {
     "type": "object",
@@ -180,6 +182,10 @@
       "items": {
        "type": "integer"
       }
+     },
+     "by_sound": {
+      "type": "boolean",
+      "description": "1.26.10: true when nothing matched the words as written and the match is by how they sound (Cyrillic words only, e.g. „Биг Бенг Теори\" for The Big Bang Theory). A sound match that fits two titles is ambiguous, never a guess."
      },
      "title": {
       "type": [
@@ -292,7 +298,11 @@
     "item_id is null when ambiguous; candidate_ids then lists the equally good ones.",
     "A show answers its next episode (kind episode, show_id the show).",
     "Present only for a key with the `titles` scope. Also `candidates` with titles.",
-    "1.26.3: an unknown genre in no_genre, an unknown or forbidden library id, or year_from after year_to answers 400 with the reason — nothing is dropped quietly. The capabilities' find.filters lists which filters this LENTA takes."
+    "1.26.3: an unknown genre in no_genre, an unknown or forbidden library id, or year_from after year_to answers 400 with the reason — nothing is dropped quietly. The capabilities' find.filters lists which filters this LENTA takes.",
+    "1.26.4: added_days (1–36500); find's feature version is 4. Capabilities' find.filters lists it.",
+    "1.26.10: by_sound. When the words are Cyrillic and nothing matches them as written, LENTA compares how they sound — Bulgarian into Latin letters, the sounds the two languages swap folded together — and says so with by_sound: true. Whatever matched before matches exactly as before, with by_sound false. find's feature version is 5; capabilities' find.sound lists the languages (\"bg\").",
+    "1.26.11: a sound match is the whole name — every word said and no other, the/of/and aside — and only against a film's own title, never its translations. And translated titles are looked at only when no film matches by its own title, so one film's foreign name cannot tie with another's real one. The answer's shape is unchanged.",
+    "1.37.0, when features.find.channel_sound is there: kind=channel also finds a channel by how its name sounds in Bulgarian, with number words („Макс Спорт едно\", „ейч би о\", „БНТ\" for БНТ 1) — only where the name as written found nothing or was ambiguous, and by_sound says so."
    ]
   },
   {
@@ -360,6 +370,1127 @@
     ],
     "additionalProperties": false
    }
+  },
+  {
+   "id": "history",
+   "method": "GET",
+   "path": "/api/history",
+   "scope": "watch",
+   "feature": "history",
+   "params": {
+    "limit": "1–50, default 10",
+    "kind": "any | film | show — default any"
+   },
+   "response": {
+    "type": "object",
+    "properties": {
+     "items": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "item_id": {
+         "type": "integer"
+        },
+        "kind": {
+         "enum": [
+          "film",
+          "episode"
+         ]
+        },
+        "show_id": {
+         "type": [
+          "integer",
+          "null"
+         ]
+        },
+        "season": {
+         "type": [
+          "integer",
+          "null"
+         ]
+        },
+        "episode": {
+         "type": [
+          "integer",
+          "null"
+         ]
+        },
+        "position_s": {
+         "type": "number"
+        },
+        "duration_s": {
+         "type": [
+          "number",
+          "null"
+         ]
+        },
+        "completed": {
+         "type": "boolean"
+        },
+        "watched_at": {
+         "type": "integer"
+        },
+        "device": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "title": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "year": {
+         "type": [
+          "integer",
+          "null"
+         ]
+        },
+        "episode_title": {
+         "type": [
+          "string",
+          "null"
+         ]
+        }
+       },
+       "required": [
+        "item_id",
+        "kind",
+        "show_id",
+        "season",
+        "episode",
+        "position_s",
+        "duration_s",
+        "completed",
+        "watched_at",
+        "device"
+       ],
+       "additionalProperties": false
+      }
+     }
+    },
+    "required": [
+     "items"
+    ],
+    "additionalProperties": false
+   },
+   "notes": [
+    "1.26.13. The account's own films and episodes, newest first by when progress was last saved. A finished title has completed: true and position_s equal to its duration.",
+    "device is the name that device was given in Settings › Media pages, as it was when the title last played there; null for anything watched before 1.26.13 or on a page that sent none.",
+    "title, year and episode_title (an episode's title is its show's) come only with a key that has the `titles` scope. To continue a title, send its item_id in a player `open`: it resumes where it stopped.",
+    "Only libraries the account may see; a title removed from the library drops out of the list."
+   ]
+  },
+  {
+   "id": "activity_summary",
+   "method": "GET",
+   "path": "/api/activity/summary",
+   "scope": "activity",
+   "feature": "activity",
+   "params": {
+    "range": "day | 7 | 30 | 365 | all — days up to today, default 30",
+    "from": "a date, 2026-12-27; with it, range is not read",
+    "to": "a date, inclusive; default today",
+    "tz": "a time zone such as Europe/Sofia; default the server's own",
+    "user": "a user's name or number; default everybody",
+    "top": "1–20, how many titles, channels and devices; default 5"
+   },
+   "response": {
+    "type": "object",
+    "properties": {
+     "from": {
+      "type": "string"
+     },
+     "to": {
+      "type": "string"
+     },
+     "recorded_since": {
+      "type": "integer"
+     },
+     "watched_s": {
+      "type": "integer"
+     },
+     "change": {
+      "type": [
+       "number",
+       "null"
+      ]
+     },
+     "a_day_s": {
+      "type": "integer"
+     },
+     "busiest_hour": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "peak": {
+      "anyOf": [
+       {
+        "type": "null"
+       },
+       {
+        "type": "object",
+        "properties": {
+         "screens": {
+          "type": "integer"
+         },
+         "at": {
+          "type": "number"
+         }
+        },
+        "required": [
+         "screens",
+         "at"
+        ],
+        "additionalProperties": false
+       }
+      ]
+     },
+     "users": {
+      "type": "array",
+      "items": {
+       "$ref": "#/$defs/activity_person"
+      }
+     },
+     "titles": {
+      "type": "array",
+      "items": {
+       "$ref": "#/$defs/activity_top"
+      }
+     },
+     "channels": {
+      "type": "array",
+      "items": {
+       "$ref": "#/$defs/activity_top"
+      }
+     },
+     "steps": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "at": {
+         "type": "integer"
+        },
+        "watched_s": {
+         "type": "integer"
+        }
+       },
+       "required": [
+        "at",
+        "watched_s"
+       ],
+       "additionalProperties": false
+      }
+     },
+     "step": {
+      "enum": [
+       "hour",
+       "day",
+       "week",
+       "month"
+      ]
+     },
+     "notes": {
+      "type": "array",
+      "items": {
+       "$ref": "#/$defs/activity_note"
+      }
+     }
+    },
+    "required": [
+     "from",
+     "to",
+     "recorded_since",
+     "watched_s",
+     "change",
+     "a_day_s",
+     "busiest_hour",
+     "peak",
+     "users",
+     "titles",
+     "channels",
+     "steps",
+     "step",
+     "notes"
+    ],
+    "additionalProperties": false
+   },
+   "notes": [
+    "1.38.0. Everybody's hours, not only the key's own account. watched_s is the time the picture moved: pauses and waiting are not in it.",
+    "change compares with the same number of days before, up to the same hour (0.12 is 12% more); null while there is nothing to compare with.",
+    "recorded_since: what was watched before it is not in the numbers. Say so when somebody asks about a time before it.",
+    "notes are counted facts worth saying aloud: pace (title, a_week, left, ends), left (n, user_id, of_them), converts (device, share, why), channel_stops (title, an_hour, n), slow_start (device, s, best, best_s), unopened (n, size), wrong_passwords (user_id, n), asked (words, n)."
+   ]
+  },
+  {
+   "id": "activity_history",
+   "method": "GET",
+   "path": "/api/activity/history",
+   "scope": "activity",
+   "feature": "activity",
+   "params": {
+    "range": "day | 7 | 30 | 365 | all — days up to today, default 30",
+    "from": "a date, 2026-12-27; with it, range is not read",
+    "to": "a date, inclusive; default today",
+    "tz": "a time zone such as Europe/Sofia; default the server's own",
+    "user": "a user's name or number; default everybody",
+    "device": "a device's name, exactly",
+    "kind": "film | series | live | music | book",
+    "q": "words in the title, the episode or the TV programme",
+    "how": "finished | left | failed | assistant",
+    "limit": "1–100, default 20",
+    "offset": "default 0"
+   },
+   "response": {
+    "type": "object",
+    "properties": {
+     "from": {
+      "type": "string"
+     },
+     "to": {
+      "type": "string"
+     },
+     "recorded_since": {
+      "type": "integer"
+     },
+     "total": {
+      "type": "integer"
+     },
+     "watched_s": {
+      "type": "integer"
+     },
+     "plays": {
+      "type": "array",
+      "items": {
+       "$ref": "#/$defs/activity_play"
+      }
+     }
+    },
+    "required": [
+     "from",
+     "to",
+     "recorded_since",
+     "total",
+     "watched_s",
+     "plays"
+    ],
+    "additionalProperties": false
+   },
+   "notes": [
+    "1.38.0. One line for each sitting, newest first. \"When did we last watch Casino?\" is q=casino&range=all&limit=1.",
+    "outcome: on (still on), finished, stopped, left (in the first quarter), watched (a channel or music: there is no end to reach), failed (reason says why).",
+    "started_by is the assistant key that opened it, by its name; null when a person did."
+   ]
+  },
+  {
+   "id": "activity_now",
+   "method": "GET",
+   "path": "/api/activity/now",
+   "scope": "activity",
+   "feature": "activity",
+   "response": {
+    "type": "object",
+    "properties": {
+     "now": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "user_id": {
+         "type": "integer"
+        },
+        "user": {
+         "type": "string"
+        },
+        "kind": {
+         "enum": [
+          "film",
+          "series",
+          "live",
+          "music",
+          "book"
+         ]
+        },
+        "title": {
+         "type": "string"
+        },
+        "sub": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "item_id": {
+         "type": [
+          "integer",
+          "null"
+         ]
+        },
+        "show_id": {
+         "type": [
+          "integer",
+          "null"
+         ]
+        },
+        "channel_id": {
+         "type": [
+          "integer",
+          "null"
+         ]
+        },
+        "device": {
+         "type": "string"
+        },
+        "started_at": {
+         "type": "integer"
+        },
+        "watched_s": {
+         "type": "integer"
+        },
+        "position_s": {
+         "type": [
+          "number",
+          "null"
+         ]
+        },
+        "duration_s": {
+         "type": [
+          "number",
+          "null"
+         ]
+        },
+        "started_by": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "state": {
+         "enum": [
+          "playing",
+          "paused",
+          "buffering",
+          "idle",
+          ""
+         ]
+        },
+        "programme": {
+         "type": [
+          "string",
+          "null"
+         ]
+        }
+       },
+       "required": [
+        "user_id",
+        "user",
+        "kind",
+        "title",
+        "sub",
+        "item_id",
+        "show_id",
+        "channel_id",
+        "device",
+        "started_at",
+        "watched_s",
+        "position_s",
+        "duration_s",
+        "started_by",
+        "state",
+        "programme"
+       ],
+       "additionalProperties": false
+      }
+     },
+     "users": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "user_id": {
+         "type": "integer"
+        },
+        "user": {
+         "type": "string"
+        },
+        "online": {
+         "type": "boolean"
+        },
+        "devices": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        "last_seen_at": {
+         "type": [
+          "integer",
+          "null"
+         ]
+        }
+       },
+       "required": [
+        "user_id",
+        "user",
+        "online",
+        "devices",
+        "last_seen_at"
+       ],
+       "additionalProperties": false
+      }
+     },
+     "at": {
+      "type": "integer"
+     }
+    },
+    "required": [
+     "now",
+     "users",
+     "at"
+    ],
+    "additionalProperties": false
+   },
+   "notes": [
+    "1.38.0. Who is watching what, where, this second: every user. /api/now-playing is still the key's own account only, and the one with the device ids commands need.",
+    "1.38.2: users says who has LENTA open, watching or not, and on which devices. online stays true for up to a minute and a half after the last page is closed. last_seen_at is null for somebody who has not opened LENTA since 1.38.0."
+   ]
+  },
+  {
+   "id": "activity_assistants",
+   "method": "GET",
+   "path": "/api/activity/assistants",
+   "scope": "activity",
+   "feature": "activity",
+   "params": {
+    "range": "day | 7 | 30 | 365 | all — days up to today, default 30",
+    "from": "a date, 2026-12-27; with it, range is not read",
+    "to": "a date, inclusive; default today",
+    "tz": "a time zone such as Europe/Sofia; default the server's own"
+   },
+   "response": {
+    "type": "object",
+    "properties": {
+     "from": {
+      "type": "string"
+     },
+     "to": {
+      "type": "string"
+     },
+     "recorded_since": {
+      "type": "integer"
+     },
+     "assistants": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "name": {
+         "type": "string"
+        },
+        "self": {
+         "type": "boolean"
+        },
+        "removed": {
+         "type": "boolean"
+        },
+        "done": {
+         "type": "integer"
+        },
+        "worked": {
+         "type": "integer"
+        },
+        "failed": {
+         "type": "integer"
+        },
+        "requests": {
+         "type": "integer"
+        },
+        "refused": {
+         "type": "integer"
+        },
+        "answer_ms": {
+         "type": [
+          "number",
+          "null"
+         ]
+        },
+        "plays_started": {
+         "type": "integer"
+        },
+        "watched_s": {
+         "type": "integer"
+        },
+        "actions": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "action": {
+            "type": "string"
+           },
+           "times": {
+            "type": "integer"
+           },
+           "worked": {
+            "type": "integer"
+           }
+          },
+          "required": [
+           "action",
+           "times",
+           "worked"
+          ],
+          "additionalProperties": false
+         }
+        },
+        "reasons": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "integer"
+         }
+        },
+        "devices": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "integer"
+         }
+        },
+        "not_found": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "words": {
+            "type": "string"
+           },
+           "kind": {
+            "enum": [
+             "title",
+             "channel"
+            ]
+           },
+           "times": {
+            "type": "integer"
+           },
+           "last_at": {
+            "type": "integer"
+           },
+           "reason": {
+            "enum": [
+             "nothing",
+             "several"
+            ]
+           },
+           "taught": {
+            "type": "boolean"
+           }
+          },
+          "required": [
+           "words",
+           "kind",
+           "times",
+           "last_at",
+           "reason",
+           "taught"
+          ],
+          "additionalProperties": false
+         }
+        }
+       },
+       "required": [
+        "name",
+        "self",
+        "removed",
+        "done",
+        "worked",
+        "failed",
+        "requests",
+        "refused",
+        "answer_ms",
+        "plays_started",
+        "watched_s",
+        "actions",
+        "reasons",
+        "devices",
+        "not_found"
+       ],
+       "additionalProperties": false
+      }
+     }
+    },
+    "required": [
+     "from",
+     "to",
+     "recorded_since",
+     "assistants"
+    ],
+    "additionalProperties": false
+   },
+   "notes": [
+    "1.38.0. The caller's own usage has self: true. actions are the player commands, find and guide; reasons count what did not work and why.",
+    "not_found: what was asked for and LENTA had nothing (or several things) by that name. taught: the administrator has said since what is meant, and /api/find answers it with matches: 1."
+   ]
+  },
+  {
+   "id": "outnow",
+   "method": "GET",
+   "path": "/api/outnow",
+   "scope": "watch",
+   "feature": "out_now",
+   "params": {
+    "kind": "any | movie | show — default any",
+    "when": "out | soon | any — default out, or any when q is given (1.30.0). out: the last month; soon: the coming year; any: both",
+    "days": "out: 1–30, only titles out in the last this-many days (today counts as one); soon: 1–365, only titles due in the next this-many days. Default the whole list",
+    "genre": "one or more genre names, comma-separated (at most 6), any of them matches, any letter case — e.g. Horror or Horror,Thriller (1.29.0). An unknown name is a 400 whose detail is {error, known: [names]}; the names are also in capabilities.features.out_now.genres",
+    "year": "only titles of this year",
+    "sort": "release | anticipated | popularity (most popular first; 1.30.0: with rank on both lists) | rating | title | year — default release for out (newest first), anticipated for soon (most anticipated first). release on soon is soonest first",
+    "limit": "1–200: at most this many titles, after filtering and sorting; count still says how many matched",
+    "q": "words of a title's name (1.30.0), up to 200 characters. Without when, both lists are searched (when=any). Matched as LENTA matches \"play X\": \"Dune 3\" finds \"Dune: Part Three\" (part dropped, number words and Roman numerals as digits), Cyrillic said the way an English title sounds matches by sound. Best fit first. No match is an empty list, never a 404",
+    "country": "1.32.0: one or more origin countries, comma-separated (at most 12) — ISO codes (US, CA, GB, FR, …) or the groups europe and america; any of them matches. Only the USA, Canada and Europe are fetched at all (capabilities.features.out_now.countries); anything else is a 400 whose detail is {error, known, groups}"
+   },
+   "response": {
+    "type": "object",
+    "properties": {
+     "titles": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "media": {
+         "enum": [
+          "movie",
+          "show"
+         ]
+        },
+        "tmdb_id": {
+         "type": "integer"
+        },
+        "release_date": {
+         "type": "string"
+        },
+        "reason": {
+         "enum": [
+          "premiere",
+          "season"
+         ]
+        },
+        "season": {
+         "type": [
+          "integer",
+          "null"
+         ]
+        },
+        "title": {
+         "type": "string"
+        },
+        "year": {
+         "type": [
+          "integer",
+          "null"
+         ]
+        },
+        "label": {
+         "type": "string"
+        },
+        "rating": {
+         "type": [
+          "number",
+          "null"
+         ]
+        },
+        "poster": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "backdrop": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "page": {
+         "type": "string"
+        },
+        "when": {
+         "enum": [
+          "out",
+          "soon"
+         ]
+        },
+        "rank": {
+         "type": [
+          "integer",
+          "null"
+         ]
+        },
+        "genres": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        "imdb_id": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "countries": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         },
+         "description": "1.32.0, titles key only: TMDB origin_country codes"
+        }
+       },
+       "required": [
+        "media",
+        "tmdb_id",
+        "release_date",
+        "reason",
+        "season",
+        "when",
+        "rank"
+       ],
+       "additionalProperties": false
+      }
+     },
+     "count": {
+      "type": "integer"
+     },
+     "days": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "updated": {
+      "type": [
+       "number",
+       "null"
+      ]
+     },
+     "enabled": {
+      "type": "boolean"
+     },
+     "when": {
+      "enum": [
+       "out",
+       "soon",
+       "any"
+      ]
+     },
+     "sort": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "titles",
+     "count",
+     "days",
+     "updated",
+     "enabled",
+     "when",
+     "sort"
+    ],
+    "additionalProperties": false
+   },
+   "notes": [
+    "1.27.1. Films and series that came out in the last month and that this server has not got, newest first. A film counts from its earliest release anywhere, cinema included; a series when it premieres (reason premiere, season 1) or when a new season starts (reason season, season n). A series already on the server appears only for a season it has not got.",
+    "The list comes from TMDB once a day; updated is when (seconds since 1970), null before the first fetch. enabled is false when the server has no TMDB key — then the list is always empty.",
+    "Every title, year, rating and picture is TMDB's: title, year, label, rating, poster, backdrop and page come only with a key that has the `titles` scope. A `watch` key gets ids, dates and reasons — enough to count.",
+    "page is the LENTA link for that title; send it in a player open (page) to show it on a device. Pictures are LENTA addresses (/api/img/…), readable with the same key.",
+    "1.29.0 — when=soon: films and series due in the coming year that this server has not got. TMDB has no list of anticipated titles; its popularity, for a title nobody has seen yet, is people looking it up, adding it to watchlists and voting — so the year is fetched most popular first and each title carries rank: 1 is the most anticipated of its kind (films and series ranked apart), counted before any filter, so the third most anticipated film is rank 3 whatever genre was asked for. rank was null on the out list until 1.30.0. Ask for the most anticipated as when=soon&kind=movie (sort anticipated is the default there), with limit for a top N.",
+    "1.29.0 — genres (TMDB's names) and imdb_id (tt…, or null when TMDB has none) on every title, titles scope only. Build the IMDb link as https://www.imdb.com/title/<imdb_id>/ — never guess one by title and year.",
+    "1.30.0 — limit goes to 200, and each list holds about a hundred films and a hundred series at most, so limit=200 with a kind returns the whole list. Use q= to find one title rather than paging.",
+    "1.30.0 — rank is given on Out Now too: 1 is the most popular of its kind among the month's releases, counted before any filter. sort=popularity orders the month that way (most popular first). TMDB's popularity is built from daily votes, page views, favourites and watchlist additions, the release date (an episode's air date for a series) and the previous day's score (https://developer.themoviedb.org/docs/popularity-and-trending) — interest on TMDB, not box office or viewing figures. Say \"most popular on TMDB\", never \"most watched\"."
+   ]
+  },
+  {
+   "id": "outnow_title",
+   "method": "GET",
+   "path": "/api/outnow/{media}/{id}",
+   "scope": "titles",
+   "feature": "out_now",
+   "params": {
+    "media": "movie | show",
+    "id": "the TMDB id from the list"
+   },
+   "response": {
+    "type": "object",
+    "properties": {
+     "media": {
+      "enum": [
+       "movie",
+       "show"
+      ]
+     },
+     "tmdb_id": {
+      "type": "integer"
+     },
+     "release_date": {
+      "type": "string"
+     },
+     "reason": {
+      "enum": [
+       "premiere",
+       "season"
+      ]
+     },
+     "season": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "title": {
+      "type": "string"
+     },
+     "year": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "label": {
+      "type": "string"
+     },
+     "rating": {
+      "type": [
+       "number",
+       "null"
+      ]
+     },
+     "poster": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "backdrop": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "page": {
+      "type": "string"
+     },
+     "original_title": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "overview": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "genres": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "tagline": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "runtime": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "seasons": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "cast": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "name": {
+         "type": "string"
+        },
+        "character": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "name",
+        "character"
+       ],
+       "additionalProperties": false
+      }
+     },
+     "directors": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "creators": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "networks": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "owned": {
+      "type": "boolean"
+     },
+     "tmdb_url": {
+      "type": "string"
+     },
+     "trailer": {
+      "type": "boolean"
+     },
+     "details": {
+      "type": "boolean"
+     },
+     "when": {
+      "enum": [
+       "out",
+       "soon"
+      ]
+     },
+     "rank": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "imdb_id": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "listed": {
+      "type": "boolean"
+     },
+     "date_checked_at": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "on_server": {
+      "type": "boolean"
+     },
+     "item_id": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "local_release": {
+      "anyOf": [
+       {
+        "type": "null"
+       },
+       {
+        "type": "object",
+        "properties": {
+         "country": {
+          "type": "string"
+         },
+         "cinema": {
+          "type": [
+           "string",
+           "null"
+          ]
+         },
+         "digital": {
+          "type": [
+           "string",
+           "null"
+          ]
+         }
+        },
+        "required": [
+         "country",
+         "cinema",
+         "digital"
+        ],
+        "additionalProperties": false
+       }
+      ]
+     },
+     "countries": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "1.32.0, titles key only: TMDB origin_country codes"
+     }
+    },
+    "required": [
+     "media",
+     "tmdb_id",
+     "release_date",
+     "reason",
+     "season",
+     "title",
+     "year",
+     "label",
+     "rating",
+     "poster",
+     "backdrop",
+     "page",
+     "original_title",
+     "overview",
+     "genres",
+     "tagline",
+     "runtime",
+     "seasons",
+     "cast",
+     "directors",
+     "creators",
+     "networks",
+     "owned",
+     "tmdb_url",
+     "trailer",
+     "details",
+     "when",
+     "rank",
+     "listed",
+     "date_checked_at",
+     "on_server",
+     "item_id",
+     "local_release"
+    ],
+    "additionalProperties": false
+   },
+   "notes": [
+    "1.27.1. One title from the Out Now list; 404 for anything not on it now. Only with the `titles` scope.",
+    "runtime is minutes, for a film; seasons, creators and networks are for a series. cast is the first twelve billed.",
+    "details is false when TMDB could not be reached just now: the answer then has what the daily list stored (title, overview, genres, rating) and the rest empty or null.",
+    "trailer says whether TMDB lists one; the person can play it from the title's page (open it with page). owned is true if it has landed on the server since the list was made.",
+    "1.29.0 — a title on Coming soon is found here too; when says which list, rank its place in the anticipation order (null on out), imdb_id its IMDb id.",
+    "1.30.0 — answers for ANY film or series TMDB has, by tmdb_id: on a list (listed true), or not (listed false; fetched from TMDB on request and not stored — reading changes nothing). 404 only when TMDB has no such title. The date is never more than a day old: date_checked_at (UTC) says when TMDB was last asked. release_date is TMDB's primary date (the first showing anywhere); local_release gives this server's region (capabilities.features.out_now.region) — first in cinemas and first digitally, each null when TMDB has none; null for a series. on_server/item_id: the library already holds this title, in a library the key's account may see. Keep reminders on your side by (media, tmdb_id) and read this once a day; compare release_date with the one you stored to tell a date that moved."
+   ]
   },
   {
    "id": "playable",
@@ -464,6 +1595,25 @@
        "720p",
        "480p"
       ]
+     },
+     "page": {
+      "type": "string",
+      "maxLength": 600
+     },
+     "search": {
+      "enum": [
+       "online",
+       "next",
+       "previous"
+      ]
+     },
+     "choose": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50
+     },
+     "confirm": {
+      "type": "boolean"
      }
     },
     "required": [
@@ -503,15 +1653,16 @@
     "open": {
      "needs one of": [
       "item_id",
-      "channel_id"
+      "channel_id",
+      "page"
      ],
-     "notes": "item_id: a film or episode (a show opens its next one, position_s optional), or a photo album; channel_id: a live channel"
+     "notes": "item_id: a film or episode (a show opens its next one, position_s optional), or a photo album; channel_id: a live channel; page (1.26.5): a LENTA link from web_links, e.g. #/library/3?year_from=1980&year_to=1989 — shown on that device, any device; a film playing there goes to the mini player and carries on. Checked before it is queued: an unknown page or parameter answers 400, a library or title the account cannot see 404. confirm: true with channel_id (1.37.0, when features.players.confirm lists it): last_command stays running until the channel plays on that device, then done; or failed with reason seats_full (result.channels_on says which are on), scanning, not_started, picture_refused, stalled or moved_on (something else was opened there, or it was closed). Up to 80 s. Without confirm, a channel answers done as soon as it is asked for, as before."
     },
     "subtitles": {
      "needs": [
       "language"
      ],
-     "notes": "a code such as bg, or off"
+     "notes": "a code such as bg, or off. search: \"online\" (1.26.6, players version 4): if the film has no track in that language, the device searches OpenSubtitles and downloads the best result, as Subtitles › Search online… › Download does (an exact match for the file first, then not machine-translated, then most downloads). Up to 45 s; last_command goes running → done with result {source: \"online\", downloads, exact, release (titles keys only)} — or {source: \"track\"} when the language was already on offer — or failed with reason not_found, online_off, limit, rejected or unreachable. 1.26.7: the language is written as LENTA writes it (BG, bul → bg) before it is sent; with search \"online\" a failure always carries a reason — also not_listed, no_file, film_changed. 1.26.8 (players version 5): search \"next\" downloads the best OpenSubtitles result not yet downloaded for this file (by anyone, by hand too) and switches it on, even if a track in that language is on — done with result {source: \"online\", tried, of, downloads, exact, release}: the tried-th of `of` results; failed none_left when all have been tried (result {tried, of}). Each next uses one download of the OpenSubtitles day's allowance. search \"previous\" switches to the subtitles downloaded before the one that is on (none_before at the first); choose: n switches to the n-th downloaded in that language (no_such if there is none) — both done with result {source: \"track\", position, of}, nothing fetched. 1.31.0: subtitles Vlad uploads by hand (a file or a .zip, in the browser) are tracks like downloaded ones — the plain command and search \"online\" use one already there and answer {source: \"track\"}; previous and choose count them among the downloads, in the order added; search \"next\" is unaffected (it only skips OpenSubtitles results). No key can upload."
     },
     "audio": {
      "needs": [
@@ -581,6 +1732,204 @@
    "response": {
     "type": "object"
    }
+  },
+  {
+   "id": "guide_search",
+   "method": "GET",
+   "path": "/api/livetv/guide/search",
+   "scope": "watch",
+   "feature": "guide_search",
+   "params": {
+    "q": "words or phrases, comma-separated, any of which will do: бокс, boxing, Усик. At most 10. A phrase starts at the beginning of a word; one of three letters or fewer is a whole word",
+    "start": "unix time, now when left out",
+    "hours": "how far from start, 12 when left out, at most 168",
+    "channel": "a channel id",
+    "group": "a group as /api/livetv/channels gives it in provider, e.g. Спорт",
+    "limit": "20 when left out, at most 100"
+   },
+   "response": {
+    "type": "object",
+    "properties": {
+     "start": {
+      "type": "number"
+     },
+     "stop": {
+      "type": "number"
+     },
+     "matches": {
+      "type": "integer"
+     },
+     "guide_until": {
+      "type": [
+       "number",
+       "null"
+      ],
+      "description": "how far the guide goes; past it nobody knows what is on"
+     },
+     "programmes": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "channel_id": {
+         "type": "integer"
+        },
+        "channel_name": {
+         "type": "string"
+        },
+        "number": {
+         "type": [
+          "integer",
+          "null"
+         ]
+        },
+        "group": {
+         "type": "string"
+        },
+        "start": {
+         "type": "number"
+        },
+        "stop": {
+         "type": "number"
+        },
+        "on_now": {
+         "type": "boolean"
+        },
+        "title": {
+         "type": "string"
+        },
+        "text": {
+         "type": "string"
+        },
+        "found_in": {
+         "enum": [
+          "title",
+          "text",
+          "group"
+         ]
+        }
+       },
+       "required": [
+        "channel_id",
+        "channel_name",
+        "number",
+        "group",
+        "start",
+        "stop",
+        "on_now",
+        "title",
+        "text",
+        "found_in"
+       ],
+       "additionalProperties": false
+      }
+     }
+    },
+    "required": [
+     "start",
+     "stop",
+     "matches",
+     "guide_until",
+     "programmes"
+    ],
+    "additionalProperties": false
+   },
+   "notes": [
+    "found in the title first, then found in the text; each by start time",
+    "q, channel or group: at least one. Without q, everything on that channel or in that group in those hours",
+    "an unknown group answers 400 and names the groups"
+   ]
+  },
+  {
+   "id": "live_seats",
+   "method": "GET",
+   "path": "/api/livetv/seats",
+   "scope": "watch",
+   "feature": "live_seats",
+   "response": {
+    "type": "object",
+    "properties": {
+     "seats": {
+      "type": "integer"
+     },
+     "in_use": {
+      "type": "integer"
+     },
+     "free": {
+      "type": "integer"
+     },
+     "sources": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "kind": {
+         "enum": [
+          "internet",
+          "tuner"
+         ]
+        },
+        "name": {
+         "type": "string"
+        },
+        "seats": {
+         "type": "integer"
+        },
+        "in_use": {
+         "type": "integer"
+        },
+        "free": {
+         "type": "integer"
+        },
+        "scanning": {
+         "type": "boolean"
+        },
+        "channels_on": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "channel_id": {
+            "type": "integer"
+           },
+           "screens": {
+            "type": "integer",
+            "minimum": 1
+           }
+          },
+          "required": [
+           "channel_id",
+           "screens"
+          ],
+          "additionalProperties": false
+         }
+        }
+       },
+       "required": [
+        "kind",
+        "name",
+        "seats",
+        "in_use",
+        "free",
+        "scanning",
+        "channels_on"
+       ],
+       "additionalProperties": false
+      }
+     }
+    },
+    "required": [
+     "seats",
+     "in_use",
+     "free",
+     "sources"
+    ],
+    "additionalProperties": false
+   },
+   "notes": [
+    "a seat is one channel, however many screens watch it: joining a channel in channels_on takes none",
+    "counted, not tried: an address the provider has stopped honouring is still counted"
+   ]
   },
   {
    "id": "events",
@@ -691,10 +2040,37 @@
    "scope": "titles",
    "feature": "browse",
    "params": {
-    "q": "words"
+    "q": "words, in any order: a title, a person, a genre, a year or decade, a topic, or several of them",
+    "kind": "movie | show | … (1.33.0)",
+    "genre": "name; q may then be left out (1.33.0)",
+    "unwatched": "1 (1.33.0)",
+    "library": "id: only this library (1.34.0)",
+    "limit": "1–300, 40 when left out (1.33.0)"
    },
    "response": {
-    "type": "object"
+    "type": "object",
+    "required": [
+     "query",
+     "titles",
+     "episodes",
+     "tracks",
+     "people"
+    ],
+    "properties": {
+     "corrected": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "what was searched for instead, when nothing was spelled as asked (1.33.0)"
+     },
+     "total": {
+      "type": "integer"
+     },
+     "kinds": {
+      "type": "object"
+     }
+    }
    }
   },
   {
@@ -718,7 +2094,10 @@
     "genre": "name",
     "filter": "unwatched | …",
     "limit": "≤ 500",
-    "offset": "integer"
+    "offset": "integer",
+    "year_from": "a year, inclusive (1.26.4)",
+    "year_to": "a year, inclusive (1.26.4); a title with no year is left out when either is given",
+    "added_days": "whole days, 1–36500 (1.26.4)"
    },
    "response": {
     "type": "object",
@@ -928,6 +2307,7 @@
     "watch",
     "titles",
     "library",
+    "activity",
     "admin"
    ]
   },
@@ -1028,7 +2408,107 @@
         "reason": {
          "enum": [
           null,
-          "timeout"
+          "timeout",
+          "not_found",
+          "online_off",
+          "limit",
+          "rejected",
+          "unreachable",
+          "not_listed",
+          "no_file",
+          "film_changed",
+          "none_left",
+          "none_before",
+          "no_such",
+          "not_playing",
+          "error",
+          "stalled",
+          "seats_full",
+          "scanning",
+          "not_started",
+          "picture_refused",
+          "moved_on"
+         ]
+        },
+        "result": {
+         "anyOf": [
+          {
+           "type": "null"
+          },
+          {
+           "type": "object",
+           "properties": {
+            "source": {
+             "enum": [
+              "track",
+              "online",
+              null
+             ]
+            },
+            "exact": {
+             "type": [
+              "boolean",
+              "null"
+             ]
+            },
+            "downloads": {
+             "type": [
+              "integer",
+              "null"
+             ]
+            },
+            "release": {
+             "type": [
+              "string",
+              "null"
+             ]
+            },
+            "tried": {
+             "type": "integer",
+             "minimum": 1
+            },
+            "of": {
+             "type": "integer",
+             "minimum": 1
+            },
+            "position": {
+             "type": "integer",
+             "minimum": 1
+            },
+            "channels_on": {
+             "type": "array",
+             "description": "1.37.0, with reason seats_full: the channels somebody is watching",
+             "items": {
+              "type": "object",
+              "properties": {
+               "channel_id": {
+                "type": "integer"
+               },
+               "screens": {
+                "type": "integer",
+                "minimum": 1
+               },
+               "channel_name": {
+                "type": [
+                 "string",
+                 "null"
+                ],
+                "description": "titles keys only"
+               }
+              },
+              "required": [
+               "channel_id",
+               "screens"
+              ],
+              "additionalProperties": false
+             }
+            }
+           },
+           "required": [
+            "source"
+           ],
+           "additionalProperties": false
+          }
          ]
         }
        },
@@ -1128,6 +2608,19 @@
      "type": [
       "integer",
       "null"
+     ]
+    },
+    "paused_by": {
+     "description": "1.26.14: who paused the film, while state is paused; null otherwise. you – a button, key or click on that device; remote – a pause command; stop; app – the phone app's picture-in-picture closed; restore – put back after a restart; hidden – the page was in the background; device – nobody asked (the TV or browser did it, and LENTA starts it again by itself).",
+     "enum": [
+      null,
+      "you",
+      "remote",
+      "stop",
+      "app",
+      "restore",
+      "hidden",
+      "device"
      ]
     },
     "title": {
@@ -1355,6 +2848,360 @@
     }
    },
    "description": "player: a device's summary (device_id, kind, name, item_id, channel_id, album_id, state — 'gone' when it went quiet — position_s). command: command_id, device_id, action, status (queued, sent, running, done, failed, expired), reason (\"timeout\" or null), position_s, item_id, channel_id. finished: item_id, kind. added: library_id, item_ids, episode_ids, show_ids. scan (admin): library_id, ok, added, removed, failed. A `titles` key also gets title, year and friends."
+  },
+  "activity_play": {
+   "type": "object",
+   "properties": {
+    "user_id": {
+     "type": "integer"
+    },
+    "user": {
+     "type": "string"
+    },
+    "kind": {
+     "enum": [
+      "film",
+      "series",
+      "live",
+      "music",
+      "book"
+     ]
+    },
+    "title": {
+     "type": "string"
+    },
+    "sub": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "item_id": {
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "show_id": {
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "channel_id": {
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "device": {
+     "type": "string"
+    },
+    "started_at": {
+     "type": "integer"
+    },
+    "ended_at": {
+     "type": "integer"
+    },
+    "watched_s": {
+     "type": "integer"
+    },
+    "position_s": {
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "duration_s": {
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "outcome": {
+     "enum": [
+      "on",
+      "failed",
+      "watched",
+      "finished",
+      "left",
+      "stopped"
+     ]
+    },
+    "started_by": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "reason": {
+     "type": [
+      "string",
+      "null"
+     ]
+    }
+   },
+   "required": [
+    "user_id",
+    "user",
+    "kind",
+    "title",
+    "sub",
+    "item_id",
+    "show_id",
+    "channel_id",
+    "device",
+    "started_at",
+    "ended_at",
+    "watched_s",
+    "position_s",
+    "duration_s",
+    "outcome",
+    "started_by",
+    "reason"
+   ],
+   "additionalProperties": false
+  },
+  "activity_top": {
+   "type": "object",
+   "properties": {
+    "title": {
+     "type": "string"
+    },
+    "kind": {
+     "enum": [
+      "film",
+      "series",
+      "live",
+      "music",
+      "book"
+     ]
+    },
+    "item_id": {
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "channel_id": {
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "watched_s": {
+     "type": "integer"
+    },
+    "times": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "title",
+    "kind",
+    "item_id",
+    "channel_id",
+    "watched_s",
+    "times"
+   ],
+   "additionalProperties": false
+  },
+  "activity_note": {
+   "type": "object",
+   "properties": {
+    "what": {
+     "enum": [
+      "pace",
+      "left",
+      "converts",
+      "channel_stops",
+      "slow_start",
+      "unopened",
+      "wrong_passwords",
+      "asked"
+     ]
+    }
+   },
+   "required": [
+    "what"
+   ]
+  },
+  "activity_person": {
+   "type": "object",
+   "properties": {
+    "user_id": {
+     "type": "integer"
+    },
+    "user": {
+     "type": "string"
+    },
+    "watched_s": {
+     "type": "integer"
+    },
+    "change": {
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "days_active": {
+     "type": "integer"
+    },
+    "finished": {
+     "type": "integer"
+    },
+    "left_early": {
+     "type": "integer"
+    },
+    "kinds": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "integer"
+     }
+    },
+    "titles": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/activity_top"
+     }
+    },
+    "channels": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/activity_top"
+     }
+    },
+    "devices": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "device": {
+        "type": "string"
+       },
+       "watched_s": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "device",
+       "watched_s"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "busiest_hour": {
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "started_by_assistant": {
+     "type": "integer"
+    },
+    "last": {
+     "anyOf": [
+      {
+       "type": "null"
+      },
+      {
+       "$ref": "#/$defs/activity_play"
+      }
+     ]
+    }
+   },
+   "required": [
+    "user_id",
+    "user",
+    "watched_s",
+    "change",
+    "days_active",
+    "finished",
+    "left_early",
+    "kinds",
+    "titles",
+    "channels",
+    "devices",
+    "busiest_hour",
+    "started_by_assistant",
+    "last"
+   ],
+   "additionalProperties": false
+  }
+ },
+ "web_links": {
+  "description": "Pages in LENTA's own client. A program can open one on any of the person's devices with the player command open + page (1.26.5), or in a browser tab (https://<server>/#/…). The page shows titles to the person; nothing comes back to the program. Capabilities' web_links lists which parameters each page reads.",
+  "library": {
+   "path": "#/library/{id}",
+   "params": {
+    "sort": "added | title | year | rating | release | random",
+    "genre": "a genre name",
+    "filter": "unwatched | in_progress | watched",
+    "year_from": "a year, inclusive (1.26.4)",
+    "year_to": "a year, inclusive (1.26.4)",
+    "added_days": "whole days (1.26.4)"
+   },
+   "notes": [
+    "The page heading says what it is narrowed by, with a link back to the whole library.",
+    "An unknown or out-of-range value is ignored by the page, which then shows the library unnarrowed by it — check capabilities first."
+   ]
+  },
+  "pick": {
+   "path": "#/pick",
+   "params": {
+    "ids": "item ids, comma-separated"
+   }
+  },
+  "search": {
+   "path": "#/search",
+   "params": {
+    "q": "words"
+   }
+  },
+  "home": {
+   "path": "#/",
+   "params": {}
+  },
+  "item": {
+   "path": "#/item/{id}",
+   "params": {}
+  },
+  "outnow": {
+   "path": "#/outnow",
+   "params": {
+    "kind": "movie | show — leave out for both (1.27.1)",
+    "when": "out | soon — leave out for Out Now; soon shows Coming soon, the year ahead (1.29.0)",
+    "genre": "a genre name, as in capabilities.features.out_now.genres (1.29.0)",
+    "sort": "as /api/outnow sort (1.29.0)",
+    "country": "a country code or europe / america (1.32.0)"
+   },
+   "notes": [
+    "Out Now: the month's new films and series that are not on the server, newest first (1.27.1).",
+    "1.29.0: #/outnow?when=soon is Coming soon — the year ahead, most anticipated first."
+   ]
+  },
+  "outnow_title": {
+   "path": "#/outnow/{media}/{id}",
+   "params": {},
+   "notes": [
+    "One title from Out Now, by media (movie | show) and TMDB id — the page field of a titles key's list (1.27.1). open refuses a title not on the list now with 404."
+   ]
+  },
+  "activity": {
+   "path": "#/settings/activity",
+   "params": {
+    "tab": "history | quality | assistant; none is the overview",
+    "user": "a user's name or number: that user's page",
+    "range": "day | 7 | 30 | 365 | all",
+    "from": "a date",
+    "to": "a date",
+    "q": "words, with tab=history",
+    "device": "a device's name, with tab=history",
+    "kind": "film | series | live | music | book, with tab=history",
+    "how": "finished | left | failed | assistant, with tab=history",
+    "key": "an assistant key's number"
+   },
+   "notes": "1.38.0. Everybody's activity, on the administrator's own screens. In features.web_links only for a key with the activity right."
   }
  }
 }

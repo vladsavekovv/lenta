@@ -8,7 +8,12 @@ import { handTrailer, previewTrailerPlaying, trailerPlayer, whenSoundAllowed } f
 import { dockPlaying } from './dock.js';
 import { fmtRuntime, html, icon, img, isTouch, itemHref, mount, onPageScroll, pageY, toast } from './ui.js';
 
-const KINDS = new Set(['movie', 'show', 'episode']);
+const KINDS = new Set(['movie', 'show', 'episode', 'outnow']);
+// An Out Now card (1.28.0) is "movie-123": a title not on the server, with its own preview and its own
+// My list and Watched, answered in the same shape as a library title's so everything below is shared.
+const outnowPath = (id) => { const m = /^(movie|show)-(\d+)$/.exec(String(id)); return m ? `/api/outnow/${m[1]}/${m[2]}` : null; };
+const cardId = (c) => (c.dataset.kind === 'outnow' ? c.dataset.id : Number(c.dataset.id));
+const markPath = (d, what) => (d.outnow ? `/api/outnow/${d.outnow.kind}/${d.outnow.tmdb_id}/${what}` : `/api/items/${d.id}/${what}`);
 const OPEN_DELAY = 550, CLOSE_DELAY = 140;
 const canHover = () => !isTouch() && window.matchMedia('(hover: hover) and (pointer: fine)').matches;
 const cache = new Map();          // id -> { at, data }
@@ -18,7 +23,7 @@ let pop = null, card = null, openTimer = 0, closeTimer = 0, token = 0;
 function preview(id) {
   const hit = cache.get(id);
   if (hit && Date.now() - hit.at < 30000) return Promise.resolve(hit.data);
-  return api.get(`/api/items/${id}/preview`).then(data => { cache.set(id, { at: Date.now(), data }); return data; });
+  return api.get(outnowPath(id) ? `${outnowPath(id)}/preview` : `/api/items/${id}/preview`).then(data => { cache.set(id, { at: Date.now(), data }); return data; });
 }
 
 // Two ways to close: hide() takes the preview away when the pointer leaves it, and then looks at what
@@ -44,7 +49,7 @@ function schedule(c) {
   if (pending === c) return;
   clearTimeout(openTimer);
   pending = c;
-  preview(Number(c.dataset.id)).catch(() => {});      // fetch while the pointer settles, so it opens ready
+  preview(cardId(c)).catch(() => {});      // fetch while the pointer settles, so it opens ready
   openTimer = setTimeout(() => { pending = null; open(c); }, OPEN_DELAY);
 }
 
@@ -79,7 +84,7 @@ function startTrailer(d, thisPop) {
   const mine = { muted: true, d, time: 0, timeAt: 0, playing: false };
   tr = mine;
   mine.timer = setTimeout(async () => {
-    const t = d.trailer ? { key: d.trailer } : await lookupTrailer(d.id);
+    const t = d.trailer ? { key: d.trailer } : d.outnow ? null : await lookupTrailer(d.id);
     if (tr !== mine || pop !== thisPop || !t) return;
     const art = thisPop.querySelector('.hc-art');
     const layer = document.createElement('div');
@@ -146,25 +151,44 @@ function close() {
   unschedule();
 }
 
-// Placement rule: the preview always covers the whole title you point at (picture and caption), and
-// reaches past it by at most 35% of a neighbouring title's size (plus the gap) on any side. The
+// Placement rule: the preview always covers the whole title you point at (picture and caption), and is
+// as wide as a Home row's wide tile plus 35% of it (and the gap) on each side — the same for every title. The
 // picture is sized to fit: cropped shorter when space is tight, taller when the card is tall.
 const SPILL = 0.35;
-function spacing(card) {
-  const cs = getComputedStyle(card.parentElement);
-  const num = (v) => (Number.isFinite(parseFloat(v)) ? parseFloat(v) : 14);
-  return { x: num(cs.columnGap), y: num(cs.rowGap) };
+// 1.32.1 (Vlad, 9 Dec, over Out Now: "this is very huge - do you actually use the same elements from the
+// other libraries or the main UI ?"). 1.31.2 grew the pop-up from the tile the title would have in a wide
+// grid at the zoom slider's setting, so a large zoom made a 790 px pop-up. Now every pop-up is the size it
+// has in the main UI: over a tile of a Home row of wide pictures (`.track.landscape`), measured in the
+// theme in use, whatever page, tile shape or zoom it opens over. 606 px at a 1920 px window.
+let rowProbe = null;
+function rowTile() {
+  const key = `${document.documentElement.clientWidth}|${document.documentElement.dataset.theme || ''}|${document.documentElement.className}`;
+  if (rowProbe?.key === key) return rowProbe;
+  const row = document.createElement('div');
+  row.className = 'row';
+  row.setAttribute('aria-hidden', 'true');
+  row.style.cssText = 'position:absolute;left:0;top:0;width:100%;visibility:hidden;pointer-events:none;';
+  row.innerHTML = '<div class="track landscape"><div class="card landscape"></div><div class="card landscape"></div></div>';
+  document.body.appendChild(row);
+  const [a, b] = row.querySelectorAll('.card');
+  const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+  rowProbe = { key, width: ra.width, gap: Math.max(0, rb.left - ra.right) };
+  row.remove();
+  return rowProbe;
 }
 function place(el, card) {
   const r = card.getBoundingClientRect();
-  const gap = spacing(card);
   const vw = document.documentElement.clientWidth, vh = window.innerHeight;
   const minX = (document.querySelector('#view')?.getBoundingClientRect().left || 0) + 8;   // not over the menu
-  const extX = gap.x + SPILL * r.width;
-  // horizontal: as wide as allowed on each side, never past the window edge, never narrower than the card
-  const left = Math.min(r.left, Math.max(minX, r.left - extX));
-  const right = Math.max(r.right, Math.min(vw - 8, r.right + extX));
-  const w = right - left;
+  const tile = rowTile();
+  // horizontal: one width for every title, the main UI's; centred on it; near an edge it is moved along
+  // rather than narrowed, and narrowed only when the window itself is narrower. It always covers the card.
+  const room = vw - 8 - minX;
+  const w = Math.max(r.width, Math.min(room, tile.width + 2 * (tile.gap + SPILL * tile.width)));
+  let left = r.left + r.width / 2 - w / 2;
+  left = Math.max(minX, Math.min(left, vw - 8 - w));
+  left = Math.min(left, r.left);
+  left = Math.max(left, r.right - w);
   el.style.width = `${w}px`;
   // vertical: the picture is a full 16:9 frame (room for the trailer, Netflix style); the pop-up may
   // reach over the rows above and below, only the window limits it
@@ -199,8 +223,8 @@ function facts(d) {
 }
 
 function options(d) {
-  const opts = [{ label: 'More info', icon: 'info', action: () => { location.hash = itemHref(d); } }];
-  opts.push({ label: d.watched ? 'Mark as unwatched' : (d.kind === 'show' ? 'Mark every episode watched' : 'Mark as watched'),
+  const opts = [{ label: 'More info', icon: 'info', action: () => { location.hash = d.href || itemHref(d); } }];
+  opts.push({ label: d.watched ? 'Mark as unwatched' : (d.kind === 'show' && !d.outnow ? 'Mark every episode watched' : 'Mark as watched'),
     icon: 'eye', action: () => setWatched(d, !d.watched) });
   if (state.user?.is_admin) {
     const icons = { 'Edit metadata…': 'edit', 'Refresh Metadata': 'refresh', 'Fix match…': 'search' };
@@ -214,7 +238,7 @@ function options(d) {
 
 async function setWatched(d, watched) {
   try {
-    await api.post(`/api/items/${d.id}/watched`, { watched });
+    await api.post(markPath(d, 'watched'), { watched });
     cache.delete(d.id);
     toast(watched ? `Marked ${d.title} watched` : `Marked ${d.title} unwatched`);
     close();
@@ -225,7 +249,7 @@ async function setWatched(d, watched) {
 function render(d, fallbackImg, { resume = false } = {}) {
   const art = d.backdrop || d.thumb || d.show_backdrop;
   const src = art ? img(art, 780) : fallbackImg;
-  const href = itemHref(d);
+  const href = d.href || itemHref(d);
   // Continue watching: the picture carries on from where you stopped (like the card itself), even while
   // something else plays in the player bar; elsewhere it opens the title's page
   const artHref = resume && d.play ? `#/play/${d.play.item_id}` : href;
@@ -262,7 +286,7 @@ function render(d, fallbackImg, { resume = false } = {}) {
   pop.querySelector('[data-hc=list]')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget, on = !d.in_watchlist;
     try {
-      await api.post(`/api/items/${d.id}/watchlist`, { on });
+      await api.post(markPath(d, 'watchlist'), { on });
       d.in_watchlist = on; cache.delete(d.id);
       btn.classList.toggle('on', on); mount(btn, icon(on ? 'check' : 'plus'));
       btn.title = on ? 'Remove from My list' : 'Add to My list';
@@ -274,7 +298,7 @@ function render(d, fallbackImg, { resume = false } = {}) {
 
 async function open(c) {
   const my = ++token;
-  const id = Number(c.dataset.id);
+  const id = cardId(c);
   const anchor = c.querySelector('.frame-link') || c;
   const fallbackImg = c.querySelector('.frame img')?.src;
   let d;

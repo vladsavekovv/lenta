@@ -31,10 +31,14 @@ function sourceLine(s) {
       <div class="tv-name">${s.name}${s.provider ? html`<span class="tv-prov">${s.provider}</span>` : ''}</div>
       <div class="tv-sub">${s.kind === 'tuner'
         ? html`${describe(cfg)}${(cfg.inputs || []).length > 1 ? ` · ${cfg.inputs.length} inputs` : ''}${cfg.usb_id ? ` · ${cfg.usb_id}` : ''}${cfg.frontend && cfg.frontend !== cfg.product ? ` · ${cfg.frontend}` : ''}`
-        : html`${s.kind === 'xtream' ? 'Xtream login' : 'Playlist'} · ${cfg.url || ''}`}</div>
+        : html`${s.kind === 'xtream' ? 'Xtream login' : 'Playlist'} · ${cfg.host || ''} · ${cfg.seats || 1} channel${cfg.seats > 1 ? 's' : ''} at a time`}</div>
       ${scan ? html`<div class="tv-prog"><i style="width:${pct}%"></i></div>
           <div class="tv-sub">Looking at ${scan.label || '…'} — ${scan.found} channel${scan.found === 1 ? '' : 's'} so far${scan.network ? ` on ${scan.network}` : ''}</div>`
         : html`<div class="tv-sub">${s.channels} channel${s.channels === 1 ? '' : 's'}${s.status ? ` · ${s.status}` : ''}${s.last_scan ? ` · ${ago(s.last_scan)}` : ''}</div>`}
+      ${!s.enabled && !scan ? html`<div class="tv-note">Switched off. Its channels, their numbers and its guide are kept, and shown nowhere.
+        <button class="btn small" data-only="${s.id}">Use this one instead</button></div>` : ''}
+      ${s.kind !== 'tuner' && s.enabled && (cfg.servers || []).length ? html`<details class="tv-sub"><summary>Servers this provider uses</summary>
+        Only the LENTA server talks to them: ${cfg.servers.join(', ')}</details>` : ''}
       ${sat && !s.last_scan ? html`<div class="tv-note">A satellite tuner needs the dish settings (LNB and DiSEqC) before it can scan. That page is coming next.</div>` : ''}
       ${s.kind === 'tuner' && s.last_scan && !s.channels && !scan ? html`<div class="tv-note">
         Nothing locked on any frequency. Usually that is the aerial — nothing plugged into the stick, an indoor
@@ -46,7 +50,7 @@ function sourceLine(s) {
     </div>
     <div class="tv-actions">
       ${scan ? html`<button class="btn small" data-stop="${s.id}">Stop</button>`
-        : html`<button class="btn small" data-scan="${s.id}">${s.last_scan ? 'Scan again' : 'Scan'}</button>`}
+        : s.enabled ? html`<button class="btn small" data-scan="${s.id}">${s.kind !== 'tuner' ? 'Read again' : s.last_scan ? 'Scan again' : 'Scan'}</button>` : ''}
       <button class="btn small icon" data-menu="${s.id}" aria-label="More">${icon('dots')}</button>
     </div>
   </div>`;
@@ -54,8 +58,19 @@ function sourceLine(s) {
 
 // What is on, and how much of it LENTA has heard so far. The guide is not fetched from anywhere: it
 // rides along with watching, so the honest thing to report is how much has arrived and from where.
-function guideLine(g) {
+/** Why the provider's guide is not here, in the provider's case and not LENTA's guess: what happened, when, and what comes next. */
+export function guideMissing(m) {
+  const clock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const next = m.next * 1000 > Date.now() ? `again after ${clock(m.next)}` : 'again soon';
+  return `${m.why} LENTA asked at ${clock(m.at)} and asks ${next}, as soon as no channel is on: asking would end it.`;
+}
+
+function guideLine(g, tuner) {
   if (!g) return '';
+  if (!tuner && g.missing && !g.programmes) return html`<p class="lead" style="margin:0 0 14px">No programme guide. ${guideMissing(g.missing)}</p>`;
+  if (!tuner) return html`<p class="lead" style="margin:0 0 14px">${g.programmes
+    ? html`Guide: <b>${g.programmes.toLocaleString()}</b> programmes on <b>${g.channels}</b> channel${g.channels === 1 ? '' : 's'}, `
+    : 'No programme guide yet. '}${g.programmes ? 'fetched from the provider by the LENTA server twice a day.' : 'LENTA asks the provider for it by itself after reading the list.'}${g.missing ? ` The newest one did not come: ${guideMissing(g.missing)}` : ''}</p>`;
   const busy = g.running ? html` <b>Listening to ${g.where} now.</b>`
     : g.collecting ? html` <b>Listening on ${g.collecting} tuner${g.collecting === 1 ? '' : 's'} now.</b>` : '';
   const swept = ' LENTA also tunes the multiplexes nobody is watching, whenever an input is spare.';
@@ -146,16 +161,17 @@ export async function renderLiveTv(body) {
     const busy = o.sources.some(s => s.scan && s.scan.running);
     mount(body, html`
       ${now.feeds.length ? html`<section class="panel"><h3>Playing now</h3>
-        <p class="lead">Each of these holds one tuner input. A channel you have left is kept ready for
-          ${Math.round((now.feeds[0]?.keeps_for || 1800) / 60)} minutes so going back to it is instant — it
-          gives up its input at once if another channel needs one. If a channel stutters, <i>Show what the
+        <p class="lead">${now.feeds.every(f => f.input === 'internet') ? 'Each of these is one channel from the provider, however many are watching it. It is let go as soon as nobody is.'
+          : html`Each of these holds one tuner input. A channel you have left is kept ready for
+          ${Math.round((now.feeds.find(f => f.input !== 'internet')?.keeps_for || 1800) / 60)} minutes so going back to it is instant — it
+          gives up its input at once if another channel needs one.`} If a channel stutters, <i>Show what the
           stream is doing</i> has FFmpeg's own account of it.</p>
         ${now.feeds.map(f => html`<div class="tv-source">
           <div class="tv-ic">${icon('live')}</div>
           <div class="tv-body">
             <div class="tv-name">${f.name}${f.number != null ? html`<span class="tv-prov">${f.number}</span>` : ''}${
               f.warm ? html`<span class="tv-prov">kept ready · ${ago(Date.now() / 1000 - f.idle)}</span>` : ''}</div>
-            <div class="tv-sub">input ${f.input} · ${f.frequency ? `${Math.round(f.frequency / 1e6)} MHz · ` : ''}${f.video}/${f.audio} · ${
+            <div class="tv-sub">${f.input === 'internet' ? 'from the internet' : `input ${f.input}`} · ${f.frequency ? `${Math.round(f.frequency / 1e6)} MHz · ` : ''}${f.video}/${f.audio} · ${
               f.mode === 'copy' ? 'passed through' : f.mode === 'remux' ? 'sound re-encoded' : 're-encoded'} · ${
               f.warm ? 'nobody watching' : `${f.viewers} watching`} · ${f.segments} segments in ${f.seconds}s</div>
             ${f.error ? html`<div class="tv-note">${f.error}</div>` : ''}
@@ -172,7 +188,7 @@ export async function renderLiveTv(body) {
           <div class="tv-ic">${icon('live')}</div>
           <div class="tv-body">
             <div class="tv-name">${f.name}</div>
-            <div class="tv-sub">input ${f.input} · ${f.video}/${f.audio} · ${f.mode} · ${ago(f.when)}</div>
+            <div class="tv-sub">${f.input === 'internet' ? 'from the internet' : `input ${f.input}`} · ${f.video}/${f.audio} · ${f.mode} · ${ago(f.when)}</div>
             ${f.error ? html`<div class="tv-note">${f.error}</div>` : ''}
             <button class="btn small" data-xlog="${i}">Show what happened</button>
             <pre class="tv-trace" id="tv-xlog-${i}" hidden>${(f.lines || []).join('\n')}</pre>
@@ -197,7 +213,8 @@ export async function renderLiveTv(body) {
       </section>
 
       <section class="panel" data-panel="playlists"><h3>Playlists</h3>
-        <p class="lead">An m3u address or an Xtream Codes login. Its channels sit in the same list as the tuner's.</p>
+        <p class="lead">An m3u address or an Xtream Codes login. Only the LENTA server talks to the provider: your televisions,
+          phones and computers get the channels, the logos and the guide from LENTA, and the provider sees none of them.</p>
         ${lists.map(sourceLine)}
         <div style="margin-top:12px"><button class="btn small primary" id="tv-add">${icon('plus')}Add a playlist</button></div>
       </section>
@@ -211,8 +228,8 @@ export async function renderLiveTv(body) {
             <span class="lead" style="margin:0">A broadcast carries no artwork, so logos are matched by name
               against a collection you point LENTA at. Channels without one get a monogram.</span>
           </div>
-          ${guideLine(o.guide)}
-          <div style="margin:-6px 0 14px;display:flex;gap:18px;flex-wrap:wrap">
+          ${guideLine(o.guide, tuners.some(t => t.enabled))}
+          <div ${tuners.some(t => t.enabled) ? '' : raw('hidden')} style="margin:-6px 0 14px;display:flex;gap:18px;flex-wrap:wrap">
             <label class="check"><input type="checkbox" id="g-watching" ${o.guide?.watching_on ? raw('checked') : ''}>
               <span>Collect while watching</span></label>
             <label class="check"><input type="checkbox" id="g-sweep" ${o.guide?.sweep_on ? raw('checked') : ''}>
@@ -226,15 +243,40 @@ export async function renderLiveTv(body) {
 
       <section class="panel" data-panel="watch"><h3>Watching</h3>
         <p class="lead">Add a <b>Live TV</b> library in <a href="#/settings/libraries">Settings › Libraries</a> and
-          these channels appear in the menu. Playing them comes in the next step.</p>
+          these channels appear in the menu.</p>
+      </section>
+
+      <section class="panel" data-panel="backups"><h3>Backups of Live TV</h3>
+        <p class="lead">The sources, the channels as you arranged them, and the guide. One is made by itself before a source takes the place of another.</p>
+        ${(o.backups || []).map(b => html`<div class="tv-source"><div class="tv-ic">${icon('live')}</div>
+          <div class="tv-body"><div class="tv-name">${new Date(b.when * 1000).toLocaleString()}</div>
+            <div class="tv-sub">${b.sources.map(x => `${x.name}: ${x.channels} channels${x.on ? '' : ' (off)'}`).join(' · ') || 'empty'}</div></div>
+          <div class="tv-actions"><button class="btn small" data-restore="${b.name}">Put back</button></div></div>`)}
+        <div style="margin-top:12px"><button class="btn small" id="tv-backup">Back up now</button></div>
       </section>`);
+
+    $('#tv-backup')?.addEventListener('click', async () => {
+      try { await api.post('/api/admin/livetv/backups'); toast('Live TV is backed up'); } catch (ex) { toast(ex.message, 'error'); }
+      draw();
+    });
+    $$('[data-restore]').forEach(b => b.addEventListener('click', async () => {
+      if (!await confirmDialog('Put this Live TV back?', 'Live TV becomes exactly what it was then. What is there now is backed up first.', 'Put back')) return;
+      try { await api.post(`/api/admin/livetv/backups/${b.dataset.restore}/restore`); toast('Live TV is as it was then'); } catch (ex) { toast(ex.message, 'error'); }
+      draw();
+    }));
+    const useOnly = async (s) => {
+      if (!await confirmDialog(`Use ${s.name} for Live TV?`, 'The channels there are now are backed up and switched off, not deleted. You can go back the same way.', 'Use this one')) return;
+      try { await api.post(`/api/admin/livetv/sources/${s.id}/only`); toast(`Live TV is ${s.name} now`); } catch (ex) { toast(ex.message, 'error'); }
+      draw();
+    };
+    $$('[data-only]').forEach(b => b.addEventListener('click', () => useOnly(o.sources.find(x => x.id === Number(b.dataset.only)))));
 
     $('#tv-detect')?.addEventListener('click', async (e) => {
       e.currentTarget.disabled = true;
       try { await api.post('/api/admin/livetv/detect'); toast('Looked again'); } catch (ex) { toast(ex.message, 'error'); }
       draw();
     });
-    $('#tv-add')?.addEventListener('click', addPlaylist);
+    $('#tv-add')?.addEventListener('click', () => addPlaylist(o.sources.filter(s => s.enabled).map(s => s.name).join(' and ')));
     $('#tv-auto')?.addEventListener('change', async (e) => {
       try { await api.patch('/api/admin/livetv/settings', { auto_scan: e.currentTarget.checked }); }
       catch (ex) { toast(ex.message, 'error'); }
@@ -285,7 +327,7 @@ export async function renderLiveTv(body) {
       if (!pre.hidden) { pre.hidden = true; b.textContent = 'Show what the stream is doing'; return; }
       b.disabled = true;
       try {
-        const r = await api.get(`/api/livetv/live/${b.dataset.flog}/log`);
+        const r = await api.get(`/api/admin/livetv/live/${b.dataset.flog}/log`);
         pre.textContent = r.lines.length ? r.lines.join('\n') : 'Nothing to report — the stream has said nothing.';
       } catch (ex) { pre.textContent = `Could not read it: ${ex.message}`; }
       pre.hidden = false; b.disabled = false; b.textContent = 'Hide';
@@ -319,6 +361,12 @@ export async function renderLiveTv(body) {
           const name = await askName(s.name);
           if (name) { await api.patch(`/api/admin/livetv/sources/${s.id}`, { name }); draw(); }
         } },
+        ...(s.kind === 'm3u' ? [{ label: 'New address…', hint: 'the old one is not shown', action: () => changeAddress(s, draw) }] : []),
+        ...(s.kind !== 'tuner' ? [{ label: s.config.passthrough ? 'Convert every channel' : 'Send the picture on as it comes',
+          hint: s.config.passthrough ? 'plays on every screen' : 'some screens may refuse it', action: async () => {
+            await api.patch(`/api/admin/livetv/sources/${s.id}`, { passthrough: !s.config.passthrough }); draw();
+          } }] : []),
+        ...(o.sources.filter(x => x.enabled).some(x => x.id !== s.id) || !s.enabled ? [{ label: 'Use only this one', action: () => useOnly(s) }] : []),
         ...(s.kind === 'tuner' ? [{ label: 'Full scan (every frequency)', hint: 'slower', action: async () => {
           await api.post(`/api/admin/livetv/sources/${s.id}/scan?deep=true`); draw();
         } }] : [{ sep: true }, { label: 'Remove', action: async () => {
@@ -358,7 +406,22 @@ function askName(current) {
   });
 }
 
-function addPlaylist() {
+const lines = (el) => el.value.split(/\s+/).filter(Boolean);
+const SEATS = 'One address on each line. LENTA shows one channel at a time with each, so a provider that gives you four can show four different ones.';
+
+function changeAddress(s, done) {
+  const m = modal(html`<h2>New address for ${s.name}</h2>
+    <form id="aform"><p class="lead">${SEATS} These take the place of every address it has now.</p>
+      <div class="field"><label for="a-urls">Addresses</label><textarea class="input" id="a-urls" rows="4" spellcheck="false" autocomplete="off" required></textarea></div>
+      <div class="foot"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Save and read it</button></div></form>`);
+  m.box.querySelector('#aform').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try { await api.patch(`/api/admin/livetv/sources/${s.id}`, { urls: lines(m.box.querySelector('#a-urls')) }); m.close(); toast('Reading the list…'); done(); }
+    catch (ex) { toast(ex.message, 'error'); }
+  });
+}
+
+function addPlaylist(instead) {
   const m = modal(html`<h2>Add a playlist</h2>
     <form id="pform">
       <div class="field"><label for="p-kind">Type</label>
@@ -367,7 +430,10 @@ function addPlaylist() {
           <option value="xtream">Xtream Codes login</option>
         </select></div>
       <div class="field"><label for="p-name">Name</label><input class="input" id="p-name" placeholder="My provider"></div>
-      <div class="field"><label for="p-url">Address</label><input class="input" id="p-url" placeholder="http://example.com/playlist.m3u" required></div>
+      <div class="field"><label for="p-url">Address</label><textarea class="input" id="p-url" rows="3" spellcheck="false" autocomplete="off" placeholder="http://example.com/playlist.m3u" required></textarea>
+        <p class="hint" id="p-seats">${SEATS} It is kept on the server and not shown again.</p></div>
+      ${instead ? html`<div class="field"><label class="check"><input type="checkbox" id="p-only" checked>
+        <span>Put it in place of ${instead}. That is backed up and switched off, not deleted.</span></label></div>` : ''}
       <div id="p-auth" hidden>
         <div class="field"><label for="p-user">User name</label><input class="input" id="p-user"></div>
         <div class="field"><label for="p-pass">Password</label><input class="input" id="p-pass" type="password"></div>
@@ -378,13 +444,14 @@ function addPlaylist() {
   const kind = m.box.querySelector('#p-kind');
   kind.addEventListener('change', () => {
     m.box.querySelector('#p-auth').hidden = kind.value !== 'xtream';
+    m.box.querySelector('#p-seats').hidden = kind.value === 'xtream';
     m.box.querySelector('#p-url').placeholder = kind.value === 'xtream'
       ? 'http://example.com:8080' : 'http://example.com/playlist.m3u';
   });
   m.box.querySelector('#pform').addEventListener('submit', async (e) => {
     e.preventDefault();
     const body = { kind: kind.value, name: m.box.querySelector('#p-name').value,
-      url: m.box.querySelector('#p-url').value, username: m.box.querySelector('#p-user').value,
+      url: lines(m.box.querySelector('#p-url'))[0] || '', more: lines(m.box.querySelector('#p-url')).slice(1), only: !!m.box.querySelector('#p-only')?.checked, username: m.box.querySelector('#p-user').value,
       password: m.box.querySelector('#p-pass').value };
     try {
       await api.post('/api/admin/livetv/playlists', body);

@@ -9,11 +9,11 @@ import urllib.parse
 
 from concurrent.futures import ThreadPoolExecutor
 
-from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import FileResponse, PlainTextResponse, Response
+from pydantic import BaseModel, Field
 
-from . import auth, dvb, epg, livestream, livetv, logos, safefetch
+from . import activity, auth, dvb, epg, iptv, livestream, livetv, logos, tvfind
 from .db import db, get_setting, set_setting
 
 router = APIRouter(prefix="/api/admin/livetv", dependencies=[Depends(auth.admin_user)])
@@ -28,11 +28,15 @@ class PlaylistBody(BaseModel):
     url: str = ""
     username: str = ""
     password: str = ""
+    more: list[str] = []             # further addresses of the same provider: each is one more channel at a time
+    only: bool = False               # in place of the Live TV there is now, which is backed up and switched off
 
 
 class SourceBody(BaseModel):
     name: str | None = None
     enabled: bool | None = None
+    urls: list[str] | None = None    # new addresses for a playlist, in place of all it had
+    passthrough: bool | None = None  # send the provider's picture on as it comes, instead of converting it
 
 
 class ChannelBody(BaseModel):
@@ -56,13 +60,60 @@ def overview() -> dict:
             counts[r["source_id"]] = r["n"]
     for s in srcs:
         s["channels"] = counts.get(s["id"], 0)
+        if s["kind"] != "tuner":
+            s["config"] = iptv.public(s["config"])      # the address is the subscription: once given, it is never shown again
     return {"dvb_present": dvb.present(), "tuners": tuners, "sources": srcs,
             "auto_scan": (get_setting("livetv_auto_scan") or "1") != "0",
-            "guide": {**epg.coverage(), "collecting": epg.collecting(), **epg.sweep_state(),
+            "guide": {**epg.coverage(), "missing": _guide_missing(), "collecting": epg.collecting(), **epg.sweep_state(),
                       "watching_on": epg.wanted("watching"), "sweep_on": epg.wanted("sweep")},
             "logo_index": get_setting("livetv_logo_index") or logos.DEFAULT_INDEX,
             "logo_country": get_setting("livetv_logo_country") or "",
-            "channels": livetv.channels()}
+            "backups": livetv.backups(),
+            "channels": [_plain(c) for c in livetv.channels()]}
+
+
+def _plain(c: dict) -> dict:
+    """A channel as a page may have it. Where it comes from stays here: no device is ever given an address of the
+    provider's, neither the channel's nor its logo's, so none can be made to go there (1.36.0)."""
+    return {k: v for k, v in c.items() if k not in ("tune", "logo", "source_config", "uid")}
+
+
+def _addresses(urls: list[str]) -> list[str]:
+    urls = list(dict.fromkeys(u.strip() for u in urls if u.strip()))
+    if not urls:
+        raise HTTPException(400, "Give at least one address.")
+    if any(not u.startswith(("http://", "https://")) or any(c.isspace() for c in u) for u in urls):
+        raise HTTPException(400, "Each address must start with http:// or https:// and be on a line of its own.")
+    return urls[:20]
+
+
+def _backed_up(work, *args):
+    try:
+        return work(*args)
+    except livetv.BackupFailed as ex:
+        raise HTTPException(507, str(ex)) from ex
+
+
+@router.post("/sources/{sid}/only")
+def source_only(sid: int) -> dict:
+    """Make this source the Live TV of the house. What was there is backed up and switched off, not thrown away."""
+    if not livetv.source(sid):
+        raise HTTPException(404, "That source is gone.")
+    name = _backed_up(livetv.backup)
+    livetv.use_only(sid)
+    return {"backup": name}
+
+
+@router.post("/backups")
+def backup_now() -> dict:
+    return {"backup": _backed_up(livetv.backup)}
+
+
+@router.post("/backups/{name}/restore")
+def restore_backup(name: str) -> dict:
+    if not _backed_up(livetv.restore, name):
+        raise HTTPException(404, "That backup is gone.")
+    return {"restored": name}
 
 
 @router.patch("/settings")
@@ -113,11 +164,34 @@ def update_source(sid: int, body: SourceBody) -> dict:
         fields["name"] = body.name.strip() or src["name"]
     if body.enabled is not None:
         fields["enabled"] = 1 if body.enabled else 0
+        if not body.enabled:
+            _let_go(sid)
+    if body.urls is not None:
+        if src["kind"] != "m3u":
+            raise HTTPException(400, "Only a playlist has addresses.")
+        urls = _addresses(body.urls)
+        _let_go(sid)
+        iptv.forget(sid)
+        fields["config"] = json.dumps({"url": urls[0], "more": urls[1:], "passthrough": bool(src["config"].get("passthrough"))})
+    elif body.passthrough is not None and src["kind"] != "tuner":
+        _let_go(sid)
+        fields["config"] = json.dumps({**src["config"], "passthrough": body.passthrough})
     if fields:
         cols = ", ".join(f"{k} = ?" for k in fields)
         with db() as con:
             con.execute(f"UPDATE tv_sources SET {cols} WHERE id = ?", (*fields.values(), sid))
-    return livetv.source(sid)
+    if body.urls is not None:
+        livetv.scan_async(sid)
+    out = livetv.source(sid)
+    if out["kind"] != "tuner":
+        out["config"] = iptv.public(out["config"])
+    return out
+
+
+def _let_go(sid: int) -> None:
+    for f in livestream.active():
+        if f.source_id == sid:
+            livestream.stop(f.id)
 
 
 @router.delete("/sources/{sid}")
@@ -127,26 +201,29 @@ def delete_source(sid: int) -> dict:
         raise HTTPException(404, "That source is gone.")
     if src["kind"] == "tuner":
         raise HTTPException(400, "A tuner is found automatically; unplug it or switch it off instead.")
+    _let_go(sid)
     with db() as con:
         con.execute("DELETE FROM tv_sources WHERE id = ?", (sid,))
+    iptv.forget(sid)
     return {"deleted": True}
 
 
 @router.post("/playlists")
 def add_playlist(body: PlaylistBody) -> dict:
-    url = body.url.strip()
-    if not url.startswith(("http://", "https://")):
-        raise HTTPException(400, "The address must start with http:// or https://")
+    url, *more = _addresses([body.url, *body.more])
     kind = "xtream" if body.kind == "xtream" else "m3u"
     if kind == "xtream" and not (body.username and body.password):
         raise HTTPException(400, "An Xtream login needs a user name and a password.")
-    name = body.name.strip() or ("Xtream" if kind == "xtream" else url.rsplit("/", 1)[-1] or "Playlist")
-    cfg = {"url": url}
+    name = body.name.strip() or ("Xtream" if kind == "xtream" else iptv.host(url) or "Playlist")
+    cfg = {"url": url, "more": more} if kind == "m3u" else {"url": url}
     if kind == "xtream":
         cfg.update(username=body.username, password=body.password)
+    kept = _backed_up(livetv.backup) if body.only else ""
     sid = livetv.add_source(kind, name, cfg)
+    if body.only:
+        livetv.use_only(sid)
     livetv.scan_async(sid)
-    return {"id": sid}
+    return {"id": sid, "backup": kept}
 
 
 @router.patch("/channels/{cid}")
@@ -172,11 +249,21 @@ def update_channel(cid: int, body: ChannelBody) -> dict:
 def channel_list(user: dict = Depends(auth.current_user)) -> dict:
     """The channels people can watch, in the order the provider asks for."""
     return {"channels": [
-        {k: v for k, v in c.items() if k not in ("tune",)} | {"source": c["source_name"]}
+        _plain(c) | {"source": c["source_name"]}
         for c in livetv.channels(include_hidden=False)]}
 
 
 # ---- what is on -----------------------------------------------------------------
+def _guide_missing() -> dict | None:
+    """Why there is no guide from the provider, when it was asked for and when it will be again; nothing when it came."""
+    for s in livetv.sources():
+        if s["enabled"] and s["kind"] != "tuner":
+            st = iptv.guide_state(s["id"])
+            if st["why"]:
+                return {k: st[k] for k in ("why", "at", "next")}
+    return None
+
+
 def _guide_keys(include_hidden: bool = False) -> tuple[list[dict], dict[int, tuple[int, str]]]:
     """Every channel with the pair the guide is filed under: which source, and the channel's uid."""
     rows = livetv.channels(include_hidden=include_hidden)
@@ -217,9 +304,44 @@ def epg_window(start: float = 0, hours: float = 4, channel: int = 0,
         by_source.setdefault(c["source_id"], []).append(c["uid"])
     got: dict[int, dict] = {sid: epg.window(sid, uids, start, start + hours * 3600)
                             for sid, uids in by_source.items()}
-    return {"start": start, "stop": start + hours * 3600,
-            "channels": [{"id": c["id"], "name": c["name"], "number": c.get("number"),
+    return {"start": start, "stop": start + hours * 3600, "missing": _guide_missing(),
+            "channels": [{"id": c["id"], "name": c["name"], "number": c.get("number"), "back": c["back"],
                           "programmes": got.get(c["source_id"], {}).get(c["uid"], [])} for c in rows]}
+
+
+@read.get("/guide/search")
+def guide_search(q: str = Query("", max_length=300), start: float = Query(0, ge=0), hours: float = Query(12, gt=0, le=tvfind.HOURS_MAX),
+                 channel: int = 0, group: str = Query("", max_length=60), limit: int = Query(20, ge=1, le=tvfind.LIMIT_MAX),
+                 user: dict = Depends(auth.current_user)) -> dict:
+    """„Има ли бокс довечера?" — a short list, instead of a day of every channel for one question (1.37.0).
+
+    `q` is words or phrases separated by commas, any of which will do: бокс, boxing, Усик. Without it, everything on one
+    channel or in one group („Спорт") in those hours. `guide_until` says how far the guide goes: nothing found beyond it
+    means nobody knows, not that there is nothing on."""
+    if not q.replace(",", " ").strip() and not channel and not group.strip():
+        raise HTTPException(400, "Say what to look for (q), or which channel or group")
+    rows = livetv.channels(include_hidden=False)
+    if channel:
+        rows = [c for c in rows if c["id"] == channel]
+        if not rows:
+            raise HTTPException(404, "That channel is gone.")
+    if group.strip():
+        known = {(c.get("provider") or "").casefold(): c.get("provider") for c in rows if c.get("provider")}
+        if group.strip().casefold() not in known:
+            raise HTTPException(400, f"No channel is in the group {group.strip()!r}. The groups are: {', '.join(sorted(known.values()))}")
+        rows = [c for c in rows if (c.get("provider") or "").casefold() == group.strip().casefold()]
+    began = time.time()
+    out = tvfind.guide_search(rows, q, start or began, hours, limit)
+    if user.get("key"):
+        activity.tell("did", user_id=user["id"], key=user["key"], what="guide", ok=bool(out["matches"]), reason=None if out["matches"] else "nothing",
+                      detail=q or group, channel_id=channel or None, ms=int((time.time() - began) * 1000))
+    return out
+
+
+@read.get("/seats")
+def seats(user: dict = Depends(auth.current_user)) -> dict:
+    """How many different channels can be on at once, how many are, and which (1.37.0)."""
+    return tvfind.seats()
 
 
 # ---- watching a channel ---------------------------------------------------------
@@ -248,16 +370,8 @@ def channel_logo(cid: int, request: Request, user: dict = Depends(auth.current_u
     if not ch:
         raise HTTPException(404, "That channel is gone.")
     logo = (ch.get("logo") or "").strip()
-    if logo.startswith(("http://", "https://")):
-        # A 302 to an address **the playlist provider chose** made this an open redirector on LENTA's
-        # own origin, and sent every viewer's browser to a third party to fetch a picture. Checked
-        # against the same policy as any other link out of somebody else's answer, so at minimum it
-        # cannot be used to aim a browser at this network; an ordinary external logo still redirects.
-        try:
-            safefetch.check(logo)
-            return RedirectResponse(logo, status_code=302)
-        except safefetch.Blocked:
-            pass                    # falls through to the monogram below, as a channel with no logo does
+    # An address on the internet is never passed on, though it was until 1.36.0: following it, every device would have gone
+    # to the provider for a picture. LENTA fetches the logos itself (iptv.py); until it has, a channel wears a monogram.
     # The address of a channel's artwork never changes, but what it answers with does: a monogram today
     # and the station's real logo the moment one is found. Cached outright, that first monogram would
     # outlive the logo that replaced it and no amount of reloading would shift it. So the browser is
@@ -266,7 +380,14 @@ def channel_logo(cid: int, request: Request, user: dict = Depends(auth.current_u
     if logo.startswith("/images/channels/"):
         path = logos.LOGO_DIR / logo.rsplit("/", 1)[-1]
         if path.is_file():
-            return FileResponse(path, headers=fresh)
+            st = path.stat()
+            drawn = logos.filling(str(path), st.st_size, st.st_mtime)
+            if not drawn:
+                return FileResponse(path, headers=fresh)
+            tag = f'W/"{drawn[1]}"'
+            if request.headers.get("if-none-match") == tag:
+                return Response(status_code=304, headers={**fresh, "ETag": tag})
+            return Response(drawn[0], media_type="image/png", headers={**fresh, "ETag": tag})
     svg = logos.monogram(ch["name"])
     tag = hashlib.sha256(svg.encode("utf-8")).hexdigest()[:16]
     if request.headers.get("if-none-match") == f'W/"{tag}"':
@@ -335,20 +456,33 @@ def find_logos(body: LogoBody) -> dict:
             "summary": log_line}
 
 
+class WatchBody(BaseModel):
+    screen: str = Field("", max_length=40)       # the page that asks, by a number it made up when it opened
+    at: float | None = Field(None, gt=0)         # from this moment on instead of now, in seconds since 1970 (1.40.0)
+
+
 @read.post("/channels/{cid}/watch")
-def watch_channel(cid: int, user: dict = Depends(auth.current_user)) -> dict:
-    """Start watching, or join whoever is already on this channel. Returns where to read the stream."""
+def watch_channel(cid: int, body: WatchBody | None = None, user: dict = Depends(auth.current_user)) -> dict:
+    """Start watching, or join whoever is already on this channel. Returns where to read the stream.
+
+    One page shows one channel, so what it was watching before is let go of here, whether or not it managed to say so:
+    a provider that gives one channel at a time had been refusing the next one because of the last (1.36.2)."""
+    if body and body.screen:
+        livestream.moved_on(f"{user['id']}:{body.screen}")
     ch = livetv.channel(cid)
     if not ch:
         raise HTTPException(404, "That channel is gone.")
-    if ch["source_kind"] != "tuner":
-        raise HTTPException(400, "Only a tuner channel can be watched this way yet.")
+    if not ch["source_on"]:
+        raise HTTPException(409, "That channel belongs to a Live TV source that is switched off.")
     scanning = {(s.get("config") or {}).get("device") for s in livetv.sources()
                 if (s.get("scan") or {}).get("running")}
+    at = body.at if body else None
+    if at is not None:                    # as far back as this channel goes, and not so near to now that there is nothing of it yet
+        at = min(max(at, time.time() - ch["back"] * 3600 + 60), time.time() - 5)
     try:
-        feed, token = livestream.watch(ch, scanning=scanning)
+        feed, token = livestream.watch(ch, scanning=scanning) if at is None else livestream.watch_back(ch, at)
     except livestream.LiveError as ex:
-        raise HTTPException(409, str(ex)) from ex
+        raise HTTPException(409, str(ex), headers={"X-LENTA-Reason": ex.reason}) from ex
     if not livestream.wait_for_start(feed):
         # Say what FFmpeg said. "Did not start in time" on its own tells nobody anything, and the feed
         # is about to be thrown away along with its account of what went wrong.
@@ -357,10 +491,15 @@ def watch_channel(cid: int, user: dict = Depends(auth.current_user)) -> dict:
         if said:
             detail += "  —  " + " / ".join(n.split("  ", 1)[-1] for n in said)
         livestream.stop(feed.id)
+        if at is not None:
+            detail = f"{ch['source_name']} did not send this moment of the channel.  —  {detail}"[:600]
         raise HTTPException(504, detail[-600:])
+    if body and body.screen:
+        livestream.shows(f"{user['id']}:{body.screen}", feed.id, token)
     return {"id": feed.id, "token": token, "url": f"/api/livetv/live/{feed.id}/index.m3u8",
-            "channel": {"id": ch["id"], "name": ch["name"], "number": ch.get("number"),
-                        "logo": ch.get("logo")},
+            "from": at,
+            "channel": {"id": ch["id"], "name": ch["name"], "number": ch.get("number"), "back": ch["back"],
+                        "logo": f"/api/livetv/channels/{ch['id']}/logo"},
             "info": feed.info(admin=bool(user["is_admin"]))}
 
 
@@ -373,14 +512,43 @@ def _watching(fid: str, token: str):
 
 
 @read.get("/live/{fid}/index.m3u8")
-def live_playlist(fid: str, token: str = "", user: dict = Depends(auth.current_user)):
+def live_playlist(fid: str, token: str = "", step: int = 0, user: dict = Depends(auth.current_user)):
     f = _watching(fid, token)
     livestream.touch(f, token)
     path = f.directory / "index.m3u8"
     if not path.exists():
         raise HTTPException(404, f.error[-400:] if f.error else "The stream is not ready.")
-    return PlainTextResponse(_with_token(path.read_text(), token), media_type="application/vnd.apple.mpegurl",
+    text = path.read_text()
+    if f.past:                             # from its beginning, whatever a television makes of a list without an end
+        head, sep, rest = text.partition("#EXTINF")
+        text = head.replace("#EXT-X-DISCONTINUITY\n", "") + "#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n" + sep + rest
+        # A television with a player of its own takes every list without an end for a broadcast, and goes on three pieces
+        # from the end of it. The past comes in faster than it is watched, so the list grew by seven pieces at a time, and
+        # such a player left out what lay between, and broke at the hole (1.40.1). For it the list never runs further ahead
+        # than three pieces beyond the last one it has taken: three from the end is then simply the next one.
+        pieces = text.split("#EXTINF")
+        most = max(0, f.past.get("seen", -1) + 1) + livestream.BACK_STEP
+        cut = bool(step) and len(pieces) - 1 > most
+        if cut:
+            text = "#EXTINF".join(pieces[:most + 1]).removesuffix("#EXT-X-DISCONTINUITY\n")
+        if f.past.get("done") and not cut:
+            text += "#EXT-X-ENDLIST\n"
+    return PlainTextResponse(_with_token(text, token), media_type="application/vnd.apple.mpegurl",
                              headers={"Cache-Control": "no-cache"})
+
+
+class UnplayableBody(BaseModel):
+    why: str = Field("", max_length=300)
+
+
+@read.post("/live/{fid}/unplayable")
+def live_unplayable(fid: str, body: UnplayableBody, token: str = "", user: dict = Depends(auth.current_user)) -> dict:
+    """A screen cannot show this picture. Answers when there is one it can, or says that there will not be."""
+    f = _watching(fid, token)
+    livestream.touch(f, token)
+    ok = livestream.convert(f, re.sub(r"\s+", " ", body.why).strip() or "no reason given")
+    livestream.touch(f, token)
+    return {"converted": ok}
 
 
 def _with_token(playlist: str, token: str) -> str:
@@ -422,6 +590,8 @@ def live_segment(fid: str, segment: str, token: str = "", user: dict = Depends(a
     path = f.directory / segment
     if not path.exists():                  # live segments are deleted as the window slides past them
         raise HTTPException(404, "That part of the stream has gone by.")
+    if f.past and segment.startswith("seg"):
+        f.past["seen"] = max(f.past.get("seen", -1), int(segment[3:8]))
     media = "video/mp2t" if segment.endswith(".ts") else "video/mp4"
     return FileResponse(path, media_type=media, headers={"Cache-Control": "no-cache"})
 

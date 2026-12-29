@@ -1,15 +1,24 @@
 // Browsing views: home, library, details, search, people, my list.
+import { ZOOM } from './zoom.js';
+import { countryName } from './countries.js';
 import { api } from './api.js';
 import { state, refreshView, moveLibrary, restoringScroll } from './app.js';
 import { playTracks, currentTrackId, playBook, currentBookId, bookPosition, jumpToChapter, musicPaused, toggleMusic } from './music.js';
 import { adminItemMenu, libraryMenu } from './admin.js';
 import { onCleanup, openTrailer, stageHtml, startExtras, startHomeTrailer, stopHomeTrailer, wireStage } from './extras.js';
 import { openSubtitleDialog } from './subtitles.js';
+import { openAudioDialog, openVideoDialog } from './tracks.js';
+import { tracksChanged } from './player.js';
 import { tvMode } from './tv.js';
-import {
+import { placeHint } from './tv-place.js';
+import { nearGrid, nearRows } from './tv-rows.js';
+import { guideMissing } from './livetv.js';
+import { search } from './search.js';
+import { collection, themedCard, themedRow } from './themed.js';
+import { backMark,
   $, $$, cardFor, channels, esc, fmtBytes, fmtRuntime, fmtTime, genPoster, html, icon, img, itemHref, lang, mount,
   genreRow, popMenu, posterCard, raw, row, safeUrl, squareCard, landscapeCard, toast, modal, wideArt, nfx,
-  nfxBillboard,
+  nfxBillboard, outnowCard,
 } from './ui.js';
 
 const view = () => $('#view');
@@ -141,7 +150,13 @@ async function home() {
   // id would be the right answer, and is a job of its own.)
   const rows = tvMode() ? data.rows.filter(r => r.items[0]?.kind !== 'streaming') : data.rows;
   if (!rows.length) return mount(view(), html`<div class="page"><div class="empty"><h3>Nothing to show yet</h3></div></div>`);
-  mount(view(), html`${hero(data.hero)}<div class="rows" ${data.hero ? '' : raw('style="padding-top:40px"')}>${rows.map(row)}</div>`);
+  // On a television each row starts with its first title and gets the rest as it comes near (tv-rows.js).
+  const near = tvMode();
+  mount(view(), html`${hero(data.hero)}<div class="rows" ${data.hero ? '' : raw('style="padding-top:40px"')}>${rows.map(full => {
+    const r = near ? { ...full, items: full.items.slice(0, 1) } : full;
+    return r.style === 'themed' ? themedRow(r) : row(r);
+  })}</div>`);
+  if (near) nearRows($$('.rows > .row'), rows.map(r => () => r.items.map((x, n) => (n ? r.style === 'themed' ? themedCard(x) : cardFor(x, r.style, n) : null)).filter(Boolean)));
   document.body.classList.add('home-page');
   onCleanup(() => document.body.classList.remove('home-page'));
   // A television gets the banner as a still picture and leaves it there. The tint re-downloads the
@@ -274,6 +289,8 @@ function through(p, at) {
   return span > 0 ? Math.max(0, Math.min(1, (at - p.start) / span)) : 0;
 }
 
+let tvGroup = '';           // which kind of channel is being looked at: still that one when you come back from watching
+
 async function liveTvLibrary(lib) {
   const [{ channels }, guide] = await Promise.all([
     api.get('/api/livetv/channels'),
@@ -286,14 +303,14 @@ async function liveTvLibrary(lib) {
     <div class="page-head"><div><div class="page-sub">Live TV</div><h1 class="page-title">${lib.name}</h1></div>
       <a class="btn" href="#/guide">${icon('rows')}What's on</a></div>
     ${channels.length ? html`
-      ${groups.length > 1 ? html`<div class="tv-groups">${groups.map(g => html`<span class="pill">${g}</span>`)}</div>` : ''}
+      ${groups.length > 1 ? html`<div class="tv-groups">${['', ...groups].map(g => html`<button type="button" class="pill${g === tvGroup ? ' accent' : ''}" data-tvg="${g}" aria-pressed="${g === tvGroup}">${g || 'All'}</button>`)}</div>` : ''}
       <div class="tv-grid">${channels.map(c => {
         const on = guide.channels?.[c.id]?.now;
         const after = guide.channels?.[c.id]?.next;
-        return html`<button type="button" class="tv-card" data-ch="${c.id}"
+        return html`<button type="button" class="tv-card" data-ch="${c.id}" data-of="${c.provider || c.source}"
             title="${on ? `${on.title} · ${slot(on)}${after ? `\nNext: ${after.title}` : ''}` : c.name}">
           <div class="tv-card-art"><img src="/api/livetv/channels/${c.id}/logo" alt="" loading="lazy">
-            ${c.number != null ? html`<span class="tv-card-no">${c.number}</span>` : ''}
+            ${c.number != null ? html`<span class="tv-card-no">${c.number}</span>` : ''}${c.back ? backMark(c.back) : ''}
             ${on ? html`<span class="tv-prog"><i style="width:${(through(on, guide.at) * 100).toFixed(1)}%"></i></span>` : ''}</div>
           <div class="tv-card-name">${c.name}</div>
           <div class="tv-card-sub">${on ? on.title : [c.provider || c.source, c.kind === 'radio' ? 'Radio' : '']
@@ -308,6 +325,13 @@ async function liveTvLibrary(lib) {
           ? html`Plug in a USB tuner — LENTA finds it by itself and scans it — or add a playlist in <a href="#/settings/livetv">Settings › Live TV</a>.`
           : 'An administrator hasn\'t set up any channels yet.'}</p></div>`}
   </div>`);
+  const narrow = () => {
+    if (!groups.includes(tvGroup) || groups.length < 2) tvGroup = '';
+    $$('[data-ch]').forEach(card => { card.hidden = !!tvGroup && card.dataset.of !== tvGroup; });
+    $$('[data-tvg]').forEach(b => { b.classList.toggle('accent', b.dataset.tvg === tvGroup); b.setAttribute('aria-pressed', String(b.dataset.tvg === tvGroup)); });
+  };
+  $$('[data-tvg]').forEach(b => b.addEventListener('click', () => { tvGroup = b.dataset.tvg; narrow(); }));
+  narrow();
   // One tuner input per channel, so a channel can take a few seconds to come on: say so rather than
   // leaving a card that looks ignored.
   $$('[data-ch]').forEach(card => card.addEventListener('click', () => {
@@ -324,15 +348,42 @@ const SORTS = {
 };
 
 // Library sizes for the slider, 1 (small, many per row) to 7 (large, few per row): minimum card width.
-const ZOOM = {
-  poster: [96, 116, 138, 160, 188, 222, 262],
-  landscape: [168, 204, 240, 282, 332, 392, 462],
-  square: [108, 128, 150, 174, 200, 232, 272],
-};
+
 
 // On phones the slider picks whole columns instead (smallest setting = most per row).
 const PHONE_COLS = { poster: [4, 3, 3, 3, 2, 2, 1], landscape: [3, 2, 2, 2, 1, 1, 1], square: [4, 3, 3, 2, 2, 2, 1] };
 const gridVars = (style, z) => `--cw:${ZOOM[style][z - 1]}px;--cols:${PHONE_COLS[style][z - 1]}`;
+
+// The size of the pictures. A television keeps its own, on itself (1.35.1): the same account on a phone or a computer
+// has its own slider, and one is looked at from three metres and the other from half of one. Until it is moved there,
+// a television shows the size the account has.
+const TV_ZOOM = 'lenta.tvPictureSize';
+function pictureSize() {
+  let own = null;
+  if (tvMode()) try { own = localStorage.getItem(TV_ZOOM); } catch { /* no storage: the account's */ }
+  return Math.min(7, Math.max(1, Number(own || state.prefs?.library_zoom || 4)));
+}
+function savePictureSize(z) {
+  if (!tvMode()) return savePref({ library_zoom: String(z) });
+  try { localStorage.setItem(TV_ZOOM, String(z)); } catch { /* for this visit only */ }
+}
+
+/** Lay a grid of pictures out at one size. The engines of 2017 and 2018 have no grid: there the pictures got one fixed
+ *  width when LENTA was built and no slider could change it, so their width is worked out here. */
+function setPictureSize(grid, style, z) {
+  grid.setAttribute('style', gridVars(style, z));
+  if (!document.documentElement.classList.contains('no-grid')) return;
+  let css = document.getElementById('lenta-sizes');
+  if (!css) { css = document.createElement('style'); css.id = 'lenta-sizes'; document.head.appendChild(css); }
+  css.textContent = '';
+  const probe = document.createElement('div');
+  grid.appendChild(probe);
+  const gap = parseFloat(getComputedStyle(probe).marginRight) || 0;
+  grid.removeChild(probe);
+  const wide = grid.clientWidth + gap, n = Math.max(1, Math.floor(wide / (ZOOM[style][z - 1] + gap) + 0.05));      // a few pixels short of one more is one more
+  const w = Math.floor((wide / n - gap) * 100) / 100 - 0.05;
+  css.textContent = `#${grid.id}.zoomable { margin-right: -${gap}px; } #${grid.id}.zoomable > * { flex: 0 0 ${w}px !important; width: ${w}px !important; max-width: none !important; }`;
+}
 
 async function savePref(values) {
   try {
@@ -400,6 +451,41 @@ function tableRow(i, group) {
 const shown = new Map();
 const SHOWN_MAX = 500;
 
+/** The years and "added in the last N days" a library link asked for (1.26.4), checked the way the
+ *  server checks them: whole numbers, years 1870–2100 with the first not after the second, days 1–36500.
+ *  What fails is left out, so a link that is wrong shows more, never an error page. */
+function linkNarrowing(q) {
+  const whole = (k, lo, hi) => {
+    const t = (q.get(k) || '').trim();
+    if (!/^\d{1,5}$/.test(t)) return null;
+    const n = Number(t);
+    return n >= lo && n <= hi ? n : null;
+  };
+  let from = whole('year_from', 1870, 2100), to = whole('year_to', 1870, 2100);
+  if (from !== null && to !== null && from > to) { from = null; to = null; }
+  const days = whole('added_days', 1, 36500);
+  const params = [];
+  if (from !== null) params.push(['year_from', String(from)]);
+  if (to !== null) params.push(['year_to', String(to)]);
+  if (days !== null) params.push(['added_days', String(days)]);
+  const parts = [];
+  if (from !== null && to !== null) parts.push(from === to ? `${from}` : `${from}–${to}`);
+  else if (from !== null) parts.push(`from ${from}`);
+  else if (to !== null) parts.push(`up to ${to}`);
+  if (days !== null) parts.push(days === 1 ? 'added in the last day' : `added in the last ${days} days`);
+  return {
+    params, label: parts.join(' · '), key: params.map(p => p.join('=')).join('&'),
+    // The same link without the narrowing, so "Show all" keeps the sort, genre and watch filter.
+    rest(src) {
+      const p = new URLSearchParams(src);
+      ['year_from', 'year_to', 'added_days'].forEach(k => p.delete(k));
+      return p.toString() ? `?${p}` : '';
+    },
+  };
+}
+
+let fromStart = false;      // the place to come back to is past the end of what the library has now
+
 async function library(id, q) {
   const lib = state.libraries.find(l => l.id === id);
   if (!lib) throw new Error('That library does not exist or is not shared with you.');
@@ -408,9 +494,12 @@ async function library(id, q) {
   const sort = q.get('sort') || (group === 'photos' ? 'release' : 'added');
   const filter = q.get('filter') || '';
   const genre = q.get('genre') || '';
+  // 1.26.4 — narrowing a link can ask for (Jarvis: "the 1980s", "added in the last month"). Only a value
+  // the server would accept is passed on; anything else is ignored, so a bad link shows the library.
+  const narrow = linkNarrowing(q);
   const style = lib.kind === 'music' || lib.kind === 'audiobooks' ? 'square' : lib.kind === 'photos' ? 'landscape' : (wideArt() && !nfx() ? 'landscape' : 'poster');
   const mode = group === 'photos' ? 'grid' : (state.prefs?.library_view || 'grid');
-  const zoom = Math.min(7, Math.max(1, Number(state.prefs?.library_zoom || 4)));
+  const zoom = pictureSize();
   const render = (items) => items.map(i => mode === 'detail' ? detailRow(i, group) : mode === 'table' ? tableRow(i, group)
     : style === 'poster' ? posterCard(i, { captioned: true }) : cardFor(i, style));
   // How much of this library was on screen last time it was drawn. Saving an edit redraws the page
@@ -419,27 +508,37 @@ async function library(id, q) {
   // had to walk back down sixty at a time, scrolling to drive each load. That is the scrollbar
   // wandering about for seconds after Save. Asking for what was showing makes the page come back the
   // same height, and the restore is then a single jump.
-  const viewKey = `${id}|${sort}|${filter}|${genre}|${q.get('q') || ''}`;
+  const viewKey = `${id}|${sort}|${filter}|${genre}|${q.get('q') || ''}|${narrow.key}`;
   const PAGE = 60;
-  const want = restoringScroll() ? Math.min(SHOWN_MAX, Math.max(PAGE, shown.get(viewKey) || PAGE)) : PAGE;
+  // A television draws only the part of the library that is near the screen (tv-rows.js), so coming back to
+  // the eight-hundredth film asks for the films around it and nothing else.
+  const tvGrid = mode === 'grid' && tvMode();
+  const at = tvGrid && !fromStart ? placeHint()?.at || 0 : 0;
+  fromStart = false;
+  const base = Math.max(0, (Math.floor(at / PAGE) - 1) * PAGE);
+  const want = tvGrid ? (at ? PAGE * 3 : PAGE) : restoringScroll() ? Math.min(SHOWN_MAX, Math.max(PAGE, shown.get(viewKey) || PAGE)) : PAGE;
   const params = new URLSearchParams({ sort, limit: want });
   const pageParams = new URLSearchParams({ sort, limit: PAGE });
   if (filter) { params.set('filter', filter); pageParams.set('filter', filter); }
   if (genre) { params.set('genre', genre); pageParams.set('genre', genre); }
+  for (const [k, v] of narrow.params) { params.set(k, v); pageParams.set(k, v); }
   // Three at once, not one after another — the tiles must not make the grid wait (see the Speed note
   // in CLAUDE.md). The tile row answers with nothing at all unless an administrator has switched it on
   // for this library, so this costs an empty round trip and no decision on the client's part.
   const [first, genres, tiles] = await Promise.all([
-    api.get(`/api/libraries/${id}/items?${params}&offset=0`),
+    api.get(`/api/libraries/${id}/items?${params}&offset=${base}`),
     group === 'photos' ? Promise.resolve([]) : api.get(`/api/libraries/${id}/genres`),
     group === 'photos' ? Promise.resolve({ genres: [] })
       : api.get(`/api/libraries/${id}/genre-tiles`).catch(() => ({ genres: [] })),
   ]);
+  // The library is shorter than it was when this place in it was left: from the start, then.
+  if (tvGrid && !first.items.length && first.total) { fromStart = true; return library(id, q); }
   const noun = { movies: 'movie', shows: 'show', music: 'album', audiobooks: 'book', photos: 'album' }[lib.kind];
   mount(view(), html`<div class="page">
     <div class="page-head">
       <div><h1 class="page-title">${lib.name}</h1>
-        <div class="page-sub">${first.total} ${noun}${first.total === 1 ? '' : 's'}${genre ? ` in ${genre}` : ''}</div></div>
+        <div class="page-sub">${first.total} ${noun}${first.total === 1 ? '' : 's'}${genre ? ` in ${genre}` : ''}${narrow.label
+          ? html` · <span class="narrowed" id="narrowed">${narrow.label}</span> <a class="narrowed-clear" id="narrowed-clear" href="#/library/${id}${narrow.rest(q)}">Show all</a>` : ''}</div></div>
       <div class="toolbar">
         ${genres.length ? html`<select class="input" id="genre" aria-label="Genre"><option value="">All genres</option>
           ${genres.map(g => html`<option value="${g.name}" ${g.name === genre ? raw('selected') : ''}>${g.name}</option>`)}</select>` : ''}
@@ -458,13 +557,13 @@ async function library(id, q) {
         </div>
       </div>
     </div>
-    ${genre || filter || q.get('q') ? '' : genreRow(tiles.genres, id)}
-    ${first.total ? '' : html`<div class="empty"><h3>Nothing here${filter || genre ? ' with these filters' : ' yet'}</h3>
-      <p>${filter || genre ? 'Try a different filter.' : 'Files appear as soon as the library scan reads them.'}</p></div>`}
+    ${genre || filter || q.get('q') || narrow.label ? '' : genreRow(tiles.genres, id)}
+    ${first.total ? '' : html`<div class="empty"><h3>Nothing here${filter || genre || narrow.label ? ' with these filters' : ' yet'}</h3>
+      <p>${filter || genre || narrow.label ? 'Try a different filter.' : 'Files appear as soon as the library scan reads them.'}</p></div>`}
     ${mode === 'table' ? html`<div class="table-wrap"><table class="table ltable"><thead><tr>${tableHead(group, sort)}</tr></thead>
         <tbody id="grid">${render(first.items)}</tbody></table></div>`
       : mode === 'detail' ? html`<div class="dlist" id="grid">${render(first.items)}</div>`
-      : html`<div class="grid ${style} zoomable" id="grid" style="${gridVars(style, zoom)}">${render(first.items)}</div>`}
+      : html`<div class="grid ${style} zoomable" id="grid" style="${gridVars(style, zoom)}">${tvGrid ? '' : render(first.items)}</div>`}
     <div class="sentinel" id="sentinel"></div>
   </div>`);
   const update = (key, value) => {
@@ -479,15 +578,22 @@ async function library(id, q) {
   let saveZoom = 0;
   $('#zoom')?.addEventListener('input', (e) => {
     const z = Number(e.target.value);
-    $('#grid').setAttribute('style', gridVars(style, z));
+    setPictureSize($('#grid'), style, z);
     clearTimeout(saveZoom);
-    saveZoom = setTimeout(() => savePref({ library_zoom: String(z) }), 400);
+    saveZoom = setTimeout(() => savePictureSize(z), 400);
   });
   $('#view-btn')?.addEventListener('click', (e) => popMenu(e.currentTarget, [['grid', 'Grid view'], ['detail', 'Detail view'], ['table', 'Table view']]
     .map(([v, l]) => ({ label: `${l}${v === mode ? '  ✓' : ''}`, action: async () => { if (v !== mode) { await savePref({ library_view: v }); refreshView(); } } }))));
   $$('[data-sort-by]').forEach(th => th.addEventListener('click', () => update('sort', th.dataset.sortBy)));
   $('#lib-menu-btn')?.addEventListener('click', (e) => libraryMenu(e.currentTarget, lib, { move: (dir) => moveLibrary(lib.id, dir) }));
 
+  if (tvGrid) {
+    const near = nearGrid({ grid: $('#grid'), total: first.total, base, items: first.items, start: at, draw: render,
+      fit: () => setPictureSize($('#grid'), style, Number($('#zoom')?.value || zoom)),
+      page: (o) => api.get(`/api/libraries/${id}/items?${pageParams}&offset=${o}`).then(r => r.items) });
+    $('#zoom')?.addEventListener('input', near.again);
+    return;
+  }
   let offset = first.items.length, loading = false;
   shown.set(viewKey, offset);
   const grid = $('#grid');
@@ -648,7 +754,7 @@ async function loadAbout(d, ex) {
 
 function videoDetail(d, q) {
   const art = d.backdrop || d.thumb;
-  const file = d.files?.[0];
+  const file = d.files?.find(f => f.id === d.chosen?.file_id) || d.files?.[0];
   const play = d.play;
   const isShow = d.kind === 'show';
   const ex = d.extra || {};
@@ -679,6 +785,8 @@ function videoDetail(d, q) {
             <button class="btn glass-btn" id="trailer-btn" title="Trailer" hidden>${icon('film')}<span class="lbl">Trailer</span></button>
             <button class="btn glass-btn ${d.in_watchlist ? 'on' : ''}" id="list-btn" title="My list">${icon(d.in_watchlist ? 'check' : 'plus')}<span class="lbl">My list</span></button>
             ${file ? html`<button class="btn glass-btn icon" id="subs-btn" aria-label="Subtitles" title="Subtitles">${icon('subs')}</button>` : ''}
+            ${file || (isShow && play) ? html`<button class="btn glass-btn icon" id="video-btn" aria-label="Video" title="Video">${icon('video')}</button>
+            <button class="btn glass-btn icon" id="audio-btn" aria-label="Audio" title="Audio">${icon('audio')}</button>` : ''}
             <button class="btn glass-btn icon" id="more-btn" aria-label="More actions">${raw('<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>')}</button>
           </div>
         </div>
@@ -710,7 +818,7 @@ function videoDetail(d, q) {
           <div id="about-wiki"></div>
           <div class="ext-links" id="about-links">${externalLinks(d, ex, null)}</div>
           ${d.files?.length > 1 ? html`<div class="field" style="max-width:460px;margin:18px 0 0"><label for="version">Version</label>
-            <select class="input" id="version">${d.files.map(f => html`<option value="${f.id}">${f.resolution} ${(f.video_codec || '').toUpperCase()} · ${fmtBytes(f.size)} · ${f.filename}</option>`)}</select></div>` : ''}
+            <select class="input" id="version">${d.files.map(f => html`<option value="${f.id}" ${f === file ? raw('selected') : ''}>${f.resolution} ${(f.video_codec || '').toUpperCase()} · ${fmtBytes(f.size)} · ${f.filename}</option>`)}</select></div>` : ''}
           ${techLine(file)}
         </div>
       </section>
@@ -724,9 +832,46 @@ function videoDetail(d, q) {
   ov?.addEventListener('click', () => ov.classList.toggle('clamp'));
   const playBtn = $('#play-btn');
   let chosenFile = file;
-  $('#version')?.addEventListener('change', (e) => {
-    chosenFile = d.files.find(f => String(f.id) === e.target.value) || file;
-    if (playBtn) playBtn.href = `#/play/${play.item_id}?file=${e.target.value}`;
+  // Video and Audio, beside Subtitles (1.39.0). A film's own; on a show's page those of the episode Play would start.
+  const about = isShow ? null : d;
+  const playable = async () => {
+    if (about) return about;
+    try { return await api.get(`/api/items/${play.item_id}`); } catch (ex) { toast(ex.message, 'error'); return null; }
+  };
+  const save = async (t, body) => {
+    try { t.chosen = (await api.put(`/api/items/${t.id}/tracks`, body)).chosen; return true; } catch (ex) { toast(ex.message, 'error'); return false; }
+  };
+  const useVersion = async (t, f) => {
+    if (!await save(t, { file_id: f.id })) return false;
+    if (t === d) {
+      chosenFile = f;
+      const pick = $('#version');
+      if (pick) pick.value = String(f.id);
+      const tech = view().querySelector('.d-info .tech');
+      if (tech) tech.outerHTML = String(techLine(f));
+    }
+    tracksChanged(t.id, { fileId: f.id });
+    return true;
+  };
+  const versionOf = (t) => (t === d ? chosenFile : t.files?.find(f => f.id === t.chosen?.file_id) || t.files?.[0]);
+  const nameOf = (t) => (isShow ? `${t.season != null ? `S${t.season} E${t.index} · ` : ''}${t.title}` : '');
+  $('#version')?.addEventListener('change', async (e) => {
+    const f = d.files.find(x => String(x.id) === e.target.value);
+    if (f && !await useVersion(d, f)) e.target.value = String(chosenFile.id);
+  });
+  $('#video-btn')?.addEventListener('click', async () => {
+    const t = await playable();
+    if (t?.files?.length) openVideoDialog({ title: nameOf(t), files: t.files, file: versionOf(t), pick: (f) => useVersion(t, f) });
+  });
+  $('#audio-btn')?.addEventListener('click', async () => {
+    const t = await playable();
+    if (!t?.files?.length) return;
+    const f = versionOf(t);
+    openAudioDialog({ title: nameOf(t), file: f, picked: t.chosen?.audio, prefs: state.prefs, forShow: isShow, pick: async (a) => {
+      if (!await save(t, { audio_index: a ? a.index : null, file_id: f.id })) return false;
+      tracksChanged(t.id, { audio: a });
+      return t.chosen.audio;
+    } });
   });
   $('#list-btn').addEventListener('click', async (e) => {
     const btn = e.currentTarget, on = !btn.classList.contains('on');
@@ -764,7 +909,7 @@ function videoDetail(d, q) {
     };
     const pickSeason = (num) => {
       season = seasons.find(s => String(s.season) === String(num)) || season;
-      history.replaceState(null, '', `#/item/${d.id}?season=${season.season}`);
+      history.replaceState(history.state, '', `#/item/${d.id}?season=${season.season}`);
       view().querySelectorAll('[data-season]').forEach(b => b.classList.toggle('on', b.dataset.season === String(season.season)));
       renderEpisodes();
     };
@@ -1059,52 +1204,6 @@ function lightbox(photos, index, albumId = null) {
   show();
 }
 
-// ---------------------------------------------------------------- search
-async function search(q) {
-  const query = q.get('q') || '';
-  mount(view(), html`<div class="page">
-    <input class="search-input" id="sq" placeholder="Titles, people, songs" value="${query}" autocomplete="off" aria-label="Search">
-    <div id="results" style="margin-top:34px"></div></div>`);
-  const input = $('#sq');
-  input.focus();
-  input.setSelectionRange(query.length, query.length);
-  let timer, seq = 0;
-  const run = async () => {
-    const term = input.value.trim();
-    history.replaceState(null, '', term ? `#/search?q=${encodeURIComponent(term)}` : '#/search');
-    const out = $('#results');
-    if (term.length < 2) { mount(out, ''); return; }
-    const mine = ++seq;
-    const r = await api.get(`/api/search?q=${encodeURIComponent(term)}`);
-    if (mine !== seq) return;
-    const video = r.titles.filter(t => t.kind === 'movie' || t.kind === 'show');
-    const albums = r.titles.filter(t => t.kind === 'album');
-    const books = r.titles.filter(t => t.kind === 'book');
-    const photoAlbums = r.titles.filter(t => t.kind === 'photoalbum');
-    const nothing = !r.titles.length && !r.episodes.length && !r.tracks.length && !r.people.length;
-    mount(out, html`
-      ${nothing ? html`<div class="empty"><h3>Nothing matches "${term}"</h3><p>Check the spelling, or search for an actor, an episode or a song.</p></div>` : ''}
-      ${video.length ? html`<h2 class="section-title" style="margin:0 0 14px">Movies and shows</h2><div class="grid ${wideArt() && !nfx() ? 'landscape' : 'poster'}" style="margin-bottom:40px">${video.map(i => posterCard(i, { captioned: true }))}</div>` : ''}
-      ${r.people.length ? html`<h2 class="section-title" style="margin:0 0 14px">People</h2><div class="people-list" style="margin-bottom:40px">${r.people.map(p => html`
-        <a class="person" href="#/person?name=${encodeURIComponent(p.name)}">${p.profile ? html`<img src="${img(p.profile, 185)}" alt="">` : html`<span class="ph">${p.name[0]}</span>`}
-        <span><div class="n">${p.name}</div><div class="c">${p.count} title${p.count === 1 ? '' : 's'}</div></span></a>`)}</div>` : ''}
-      ${r.episodes.length ? html`<h2 class="section-title" style="margin:0 0 14px">Episodes</h2><div class="grid landscape" style="margin-bottom:40px">${r.episodes.map(e => landscapeCard(e))}</div>` : ''}
-      ${books.length ? html`<h2 class="section-title" style="margin:0 0 14px">Audiobooks</h2><div class="grid square" style="margin-bottom:40px">${books.map(squareCard)}</div>` : ''}
-      ${albums.length ? html`<h2 class="section-title" style="margin:0 0 14px">Albums</h2><div class="grid square" style="margin-bottom:40px">${albums.map(squareCard)}</div>` : ''}
-      ${r.tracks.length ? html`<h2 class="section-title" style="margin:0 0 14px">Songs</h2><table class="tracks" style="margin-bottom:40px"><tbody>${r.tracks.map((t, i) => html`
-        <tr data-t="${i}"><td class="no">${icon('play')}</td><td>${t.title}<div style="font-size:13px;color:var(--muted)">${t.artist} · ${t.album_title}</div></td><td class="dur"></td></tr>`)}</tbody></table>` : ''}
-      ${photoAlbums.length ? html`<h2 class="section-title" style="margin:0 0 14px">Photo albums</h2><div class="grid landscape">${photoAlbums.map(a => landscapeCard(a))}</div>` : ''}`);
-    out.querySelector('.tracks')?.addEventListener('click', (e) => {
-      const tr = e.target.closest('tr[data-t]');
-      if (!tr) return;
-      const queue = r.tracks.map(t => ({ id: t.id, title: t.title, artist: t.artist, album: t.album_title, cover: null, albumId: t.parent_id }));
-      playTracks(queue, Number(tr.dataset.t));
-    });
-  };
-  input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 250); });
-  if (query) run();
-}
-
 // ---------------------------------------------------------------- pick
 // `#/pick?ids=12,34,56` — a short list put on screen by something else (Vlad's voice assistant, when a
 // spoken name fits more than one title), numbered so he can say "the second one". Choosing a picture
@@ -1145,11 +1244,16 @@ async function person(name) {
 // My list: the same pictures as on Home, but static (no previews or trailers on hover) and editable:
 // a round select button shows on a picture as you point at it; pick one or several, then remove them.
 async function mylist() {
-  const items = await api.get('/api/watchlist');
+  // 1.28.0: what you put on My list from Out Now is here too, marked as not on the server yet, until
+  // the day it arrives — then the library title takes its place, already on My list.
+  const [lib, wish] = await Promise.all([api.get('/api/watchlist'),
+    api.get('/api/outnow/wishes').catch(() => ({ titles: [] }))]);
+  const wishes = (wish.titles || []).map(w => ({ ...w, label: `Not on the server yet · ${w.label}` }));
+  const items = [...lib, ...wishes];
   const count = (n) => `${n} saved`;
   mount(view(), html`<div class="page mylist-page">
     <div class="page-head"><div><h1 class="page-title">My list</h1><div class="page-sub" id="ml-count">${count(items.length)}</div></div></div>
-    ${items.length ? html`<div class="grid ${wideArt() && !nfx() ? 'landscape' : 'poster'} no-preview" id="ml-grid">${items.map(i => i.kind === 'album' || i.kind === 'book' ? squareCard(i) : posterCard(i, { captioned: true }))}</div>`
+    ${items.length ? html`<div class="grid ${wideArt() && !nfx() ? 'landscape' : 'poster'} no-preview" id="ml-grid">${items.map(i => i.kind === 'outnow' ? outnowCard(i) : i.kind === 'album' || i.kind === 'book' ? squareCard(i) : posterCard(i, { captioned: true }))}</div>`
       : html`<div class="empty"><h3>Your list is empty</h3><p>Use the My list button on any movie or show to keep it here for later.</p></div>`}
     <div class="ml-bar" id="ml-bar" hidden>
       <span class="ml-n" id="ml-n"></span>
@@ -1205,7 +1309,8 @@ async function mylist() {
     const btn = $('#ml-remove');
     btn.disabled = true;
     const done = [];
-    await Promise.all(cards.map(c => api.post(`/api/items/${c.dataset.id}/watchlist`, { on: false })
+    await Promise.all(cards.map(c => api.post(c.dataset.kind === 'outnow'
+      ? `/api/outnow/${c.dataset.id.replace('-', '/')}/watchlist` : `/api/items/${c.dataset.id}/watchlist`, { on: false })
       .then(() => done.push(c)).catch(() => {})));
     btn.disabled = false;
     done.forEach(c => { c.classList.add('ml-gone'); setTimeout(() => c.remove(), 250); });
@@ -1227,8 +1332,29 @@ async function mylist() {
  *  schedule is not a grid: a film runs two hours while the news either side of it runs fifteen minutes,
  *  and a guide that pretends otherwise lies about when things start.
  */
+/** How large the guide is on a television: the letters, and how many hours are on the screen at once — with larger ones
+ *  fewer fit, or every title would be three letters and dots. Kept on the television itself, like the size of the
+ *  pictures (1.36.3): "barely visible" from a sofa, where a computer half a metre away shows the same page well. */
+const GUIDE_SIZES = [[1, 4], [1.25, 4], [1.5, 3], [1.8, 3], [2.1, 2], [2.5, 2], [3, 1.5]];
+const TV_GUIDE = 'lenta.tvGuideSize';
+function guideSize() {
+  let own = null;
+  try { own = localStorage.getItem(TV_GUIDE); } catch { /* no storage: the middle one */ }
+  return Math.min(GUIDE_SIZES.length, Math.max(1, Math.round(Number(own)) || 4));
+}
+/** Written out in pixels, because the engine of 2017 has no variables to do it with. */
+function guideStyle(z) {
+  const px = (n) => `${Math.round(n * GUIDE_SIZES[z - 1][0])}px`;
+  return `html.tv .guide-corner, html.tv .guide-ch { width: ${px(190)}; }
+    html.tv .guide-scale { height: ${px(32)}; } html.tv .guide-tick { font-size: ${px(12)}; top: ${px(9)}; }
+    html.tv .guide-lane { height: ${px(54)}; } html.tv .guide-ch { padding: ${px(4)} ${px(8)}; }
+    html.tv .guide-ch img { width: ${px(44)}; height: ${px(30)}; margin-right: ${px(7)}; } html.tv .guide-ch span { font-size: ${px(12.5)}; max-height: ${px(30)}; }
+    html.tv .guide-prog { padding: ${px(3)} ${px(7)}; } html.tv .guide-prog b { font-size: ${px(13)}; } html.tv .guide-prog small { font-size: ${px(11)}; }`;
+}
+
 async function guide(query) {
-  const hours = 4;
+  const tv = tvMode();
+  let size = guideSize(), hours = tv ? GUIDE_SIZES[size - 1][1] : 4, redraw = 0;
   const startOf = (t) => { const d = new Date(t); d.setMinutes(d.getMinutes() < 30 ? 0 : 30, 0, 0); return d; };
   let from = Number(query.get('t')) || startOf(Date.now()).getTime() / 1000;
   const draw = async () => {
@@ -1242,9 +1368,13 @@ async function guide(query) {
     for (let t = data.start; t < data.stop; t += 1800) ticks.push(t);
     const clock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const at = Date.now() / 1000;
+    if (tv && !location.hash.startsWith('#/guide')) return;      // left while it was loading
     mount(view(), html`<div class="page guide-page">
+      ${tv ? html`<style id="guide-size">${raw(guideStyle(size))}</style>` : ''}
       <div class="page-head"><div><div class="page-sub">Live TV</div><h1 class="page-title">Guide</h1></div>
         <div class="guide-nav">
+          ${tv ? html`<label class="guide-zoom">Size<input type="range" class="zoom" id="guide-zoom" min="1" max="${GUIDE_SIZES.length}" step="1" value="${size}"
+            aria-label="Size of the guide"></label>` : ''}
           <button class="btn small" data-go="-1">${icon('back')}Earlier</button>
           <button class="btn small" data-go="0">Now</button>
           <button class="btn small" data-go="1">Later${icon('next')}</button>
@@ -1260,31 +1390,48 @@ async function guide(query) {
                 ? html`<span class="guide-now" style="left:${((at - data.start) / span * 100).toFixed(3)}%"></span>` : ''}</div></div>
           ${withAny.map(c => html`<div class="guide-row">
             <a class="guide-ch" href="#/play/live/${c.id}" title="Watch ${c.name}">
-              <img src="/api/livetv/channels/${c.id}/logo" alt="" loading="lazy"><span>${c.name}</span></a>
+              <img src="/api/livetv/channels/${c.id}/logo" alt="" loading="lazy"><span>${c.name}</span>${c.back ? backMark(c.back) : ''}</a>
             <div class="guide-lane">
               ${at > data.start && at < data.stop
                 ? html`<span class="guide-now" style="left:${((at - data.start) / span * 100).toFixed(3)}%"></span>` : ''}
               ${c.programmes.map(p => {
                 const l = Math.max(0, (p.start - data.start) / span);
                 const r = Math.min(1, (p.stop - data.start) / span);
+                const can = c.back && p.start < at - 60 && p.start > at - c.back * 3600;         // it can still be watched (1.40.0)
                 return html`<button type="button" class="guide-prog ${p.start <= at && p.stop > at ? 'on' : ''}"
+                  data-from="${can ? Math.round(p.start) : ''}" data-over="${p.stop <= at ? 1 : ''}"
                   style="left:${(l * 100).toFixed(3)}%;width:${((r - l) * 100).toFixed(3)}%"
                   data-prog="${c.id}" data-title="${p.title}" data-when="${slot(p)}"
                   data-sum="${p.summary || ''}" data-desc="${p.description || ''}">
-                  <b>${p.title}</b><small>${clock(p.start)}</small></button>`;
+                  <b>${p.title}</b><small>${clock(p.start)}${can ? icon('rewound') : ''}</small></button>`;
               })}
             </div></div>`)}
         </div>`
+        : data.missing ? html`<div class="empty"><h3>No guide</h3><p>${guideMissing(data.missing)}</p></div>`
         : html`<div class="empty"><h3>No guide yet</h3>
-          <p>The guide arrives with the picture rather than from a website. Watch a channel for a minute
-            or two and the guide for every channel on its multiplex fills itself in — LENTA also tunes
-            the others whenever a tuner input is spare.</p></div>`}
+          <p>With a tuner the guide arrives with the picture: watch a channel for a minute or two and the guide for every
+            channel on its multiplex fills itself in. With an internet provider LENTA fetches it a few minutes after the list.</p></div>`}
     </div>`);
     $$('[data-go]').forEach(b => b.addEventListener('click', () => {
       const d = Number(b.dataset.go);
       from = d === 0 ? startOf(Date.now()).getTime() / 1000 : from + d * hours * 3600;
       draw();
     }));
+    const zoom = $('#guide-zoom');
+    zoom?.addEventListener('input', () => {
+      size = Number(zoom.value);
+      try { localStorage.setItem(TV_GUIDE, String(size)); } catch { /* for this visit only */ }
+      $('#guide-size').textContent = guideStyle(size);
+      clearTimeout(redraw);
+      if (GUIDE_SIZES[size - 1][1] === hours) return;
+      redraw = setTimeout(async () => {              // other hours on the screen: fetched once the slider rests, and the ring stays on it
+        if (!zoom.isConnected) return;
+        hours = GUIDE_SIZES[size - 1][1];
+        const held = document.activeElement === zoom;
+        await draw();
+        if (held) $('#guide-zoom')?.focus({ preventScroll: true });
+      }, 350);
+    });
     // A programme is worth a closer look: the grid can only ever show a title and a time.
     $$('[data-prog]').forEach(b => b.addEventListener('click', () => {
       const d = b.dataset;
@@ -1292,11 +1439,213 @@ async function guide(query) {
         <p class="lead">${d.when}${d.sum ? ` · ${d.sum}` : ''}</p>
         ${d.desc ? html`<p>${d.desc}</p>` : ''}
         <div class="foot"><button type="button" class="btn" data-close>Close</button>
-          <a class="btn primary" href="#/play/live/${d.prog}">Watch the channel</a></div>`);
-      m.box.querySelector('a.primary').addEventListener('click', () => m.close());
+          ${d.from ? html`<a class="btn${d.over ? '' : ' primary'}" href="#/play/live/${d.prog}">Watch the channel</a>
+          <a class="btn${d.over ? ' primary' : ''}" href="#/play/live/${d.prog}?at=${d.from}">${icon('rewound')}From the beginning</a>`
+            : html`<a class="btn primary" href="#/play/live/${d.prog}">Watch the channel</a>`}</div>`);
+      m.box.querySelectorAll('.foot a').forEach(a => a.addEventListener('click', () => m.close()));
     }));
   };
   await draw();
 }
 
-export const views = { home, library, item, search, person, mylist, guide, pick };
+// ---------------------------------------------------------------- Out Now
+// What has just come out — films from their earliest release, cinema included; series when they premiere
+// or start a new season — in the last month, newest first, and none of it already on this server.
+// Every word and picture on these two pages is TMDB's, so TMDB's notice sits at the foot of both.
+const TMDB_NOTICE = 'This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.';
+const outnowCredit = () => html`<p class="outnow-credit"><img src="img/tmdb.svg" alt="TMDB" onerror="this.style.display='none'">${TMDB_NOTICE}</p>`;
+const OUTNOW_KINDS = [['any', 'All'], ['movie', 'Movies'], ['show', 'Series']];
+
+const OUTNOW_STATUS = [['', 'Everything'], ['unwatched', 'Unwatched'], ['watched', 'Watched'], ['mylist', 'On My list']];
+const OUTNOW_SORTS = [['release', 'Newest released'], ['popularity', 'Most popular'], ['title', 'Title'], ['year', 'Year'], ['rating', 'Rating']];
+// 1.29.0 — Coming soon: the year ahead, most anticipated first (Vlad: "the best and highly anticipated
+// movies, not just any movie"). A switch inside Out Now, his choice; `when=soon` in the address.
+const onDate = (iso) => { const t = new Date(`${iso}T12:00:00`); return isNaN(t) ? iso : t.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }); };
+const OUTNOW_WHEN = [['out', 'Out now'], ['soon', 'Coming soon']];
+const SOON_SORTS = [['anticipated', 'Most anticipated'], ['release', 'Soonest'], ['title', 'Title'], ['year', 'Year']];
+
+// 1.28.0: the same toolbar a library has — genre, year, watch status, sort, and the size slider — and
+// the same tiles, with the hover preview, pencil and ⋮ (Vlad: "add genre, years and all the filter
+// possibilities as well"). Each choice is in the address, so Back and a shared link keep it.
+async function outnow(q) {
+  const kind = OUTNOW_KINDS.some(([k]) => k === q.get('kind')) ? q.get('kind') : 'any';
+  const genre = q.get('genre') || '';
+  const year = /^\d{4}$/.test(q.get('year') || '') ? q.get('year') : '';
+  const status = OUTNOW_STATUS.some(([v]) => v === q.get('status')) ? q.get('status') : '';
+  const when = q.get('when') === 'soon' ? 'soon' : 'out';
+  // 1.32.0: by country of origin — one country, or the USA and Canada together, or all of Europe
+  const country = /^(?:[A-Z]{2}|europe|america)$/.test(q.get('country') || '') ? q.get('country') : '';
+  const sorts = when === 'soon' ? SOON_SORTS : OUTNOW_SORTS;
+  const sort = sorts.some(([v]) => v === q.get('sort')) ? q.get('sort') : sorts[0][0];
+  const params = new URLSearchParams({ kind, sort, when });
+  if (genre) params.set('genre', genre);
+  if (year) params.set('year', year);
+  if (status) params.set('status', status);
+  if (country) params.set('country', country);
+  const d = await api.get(`/api/outnow?${params}`);
+  const n = d.titles.length;
+  const narrowed = genre || year || status || country;
+  const countryLabel = country === 'europe' ? 'Europe' : country === 'america' ? 'USA and Canada' : countryName(country);
+  const span = when === 'soon'
+    ? `you do not have, due in the coming year${sort === 'anticipated' ? ' — most anticipated first' : ''}`
+    : `from the last ${d.days} days you do not have`;
+  const sub = n ? `${n} ${n === 1 ? 'title' : 'titles'} ${span}${genre ? ` · ${genre}` : ''}${year ? ` · ${year}` : ''}${country ? ` · ${countryLabel}` : ''}` : '';
+  let empty = '';
+  if (!n) {
+    empty = !d.enabled
+      ? html`<div class="empty"><h3>Out Now needs TMDB</h3><p>${state.user.is_admin ? 'Add a TMDB key in Settings › Metadata, and the month’s new releases appear here.' : 'Ask the person who runs this server to add a TMDB key.'}</p></div>`
+      : d.running || !d.updated
+        ? html`<div class="empty"><h3>${when === 'soon' ? 'Fetching the year’s coming releases…' : 'Fetching this month’s releases…'}</h3><p>This takes a minute the first time. Come back shortly.</p></div>`
+        : narrowed
+          ? html`<div class="empty"><h3>Nothing here with these filters</h3><p>Try a different filter.</p></div>`
+          : when === 'soon'
+            ? html`<div class="empty"><h3>Nothing coming yet</h3><p>${kind === 'any' ? 'The coming year’s list is empty for now. It is fetched again every day.' : 'Try All.'}</p></div>`
+            : html`<div class="empty"><h3>Nothing new you do not already have</h3><p>${kind === 'any' ? 'Everything that came out in the last month is on this server.' : 'Try All.'}</p></div>`;
+  }
+  const style = 'poster';                         // always posters here, whatever the artwork setting (1.31.1)
+  const zoom = pictureSize();
+  const opt = (v, l, on) => html`<option value="${v}" ${on ? raw('selected') : ''}>${l}</option>`;
+  mount(view(), html`<div class="page outnow-page">
+    <div class="page-head"><div><h1 class="page-title">Out Now</h1><div class="page-sub">${sub}</div></div>
+      <div class="toolbar outnow-toolbar">
+        ${d.genres?.length ? html`<select class="input" id="on-genre" aria-label="Genre">${opt('', 'All genres', !genre)}
+          ${d.genres.map(g => opt(g.name, g.name, g.name === genre))}</select>` : ''}
+        ${outnowCountries(d.countries || [], country, opt)}
+        ${d.years?.length ? html`<select class="input" id="on-year" aria-label="Year">${opt('', 'All years', !year)}
+          ${d.years.map(y => opt(String(y), String(y), String(y) === year))}</select>` : ''}
+        <select class="input" id="on-status" aria-label="Watch status">${OUTNOW_STATUS.map(([v, l]) => opt(v, l, v === status))}</select>
+        <select class="input" id="on-sort" aria-label="Sort">${sorts.map(([v, l]) => opt(v, l, v === sort))}</select>
+        <div class="lib-view"><input type="range" class="zoom" id="zoom" min="1" max="7" step="1" value="${zoom}"
+          aria-label="Size of the pictures" title="Bigger or smaller pictures (fewer or more per row)"></div>
+        <div class="seg outnow-when" role="tablist" aria-label="Out now or coming soon">${OUTNOW_WHEN.map(([w, label]) => {
+          const p = new URLSearchParams(q); w === 'out' ? p.delete('when') : p.set('when', w); p.delete('sort'); p.delete('year');
+          return html`<a role="tab" class="${w === when ? 'on' : ''}" aria-selected="${w === when ? 'true' : 'false'}" href="#/outnow${p.toString() ? `?${p}` : ''}">${label}</a>`; })}</div>
+        <div class="seg outnow-kinds" role="tablist" aria-label="Show">${OUTNOW_KINDS.map(([k, label]) => {
+          const p = new URLSearchParams(q); k === 'any' ? p.delete('kind') : p.set('kind', k); p.delete('genre');
+          return html`<a role="tab" class="${k === kind ? 'on' : ''}" aria-selected="${k === kind ? 'true' : 'false'}" href="#/outnow${p.toString() ? `?${p}` : ''}">${label}</a>`; })}</div>
+      </div></div>
+    ${n ? html`<div class="grid ${style} zoomable" id="outnow-grid" style="${gridVars(style, zoom)}">${d.titles.map(t => outnowCard(t, { poster: true, rank: (when === 'soon' && sort === 'anticipated') || sort === 'popularity' }))}</div>` : empty}
+    ${outnowCredit()}</div>`);
+  const update = (key, value) => {
+    const p = new URLSearchParams(q);
+    value ? p.set(key, value) : p.delete(key);
+    if (key === 'sort' && value === sorts[0][0]) p.delete('sort');
+    location.hash = `#/outnow${p.toString() ? `?${p}` : ''}`;
+  };
+  $('#on-genre')?.addEventListener('change', e => update('genre', e.target.value));
+  $('#on-year')?.addEventListener('change', e => update('year', e.target.value));
+  $('#on-country')?.addEventListener('change', e => update('country', e.target.value));
+  $('#on-status').addEventListener('change', e => update('status', e.target.value));
+  $('#on-sort').addEventListener('change', e => update('sort', e.target.value));
+  if ($('#outnow-grid')) setPictureSize($('#outnow-grid'), style, zoom);
+  let saveZoom = 0;
+  $('#zoom').addEventListener('input', (e) => {
+    const z = Number(e.target.value);
+    if ($('#outnow-grid')) setPictureSize($('#outnow-grid'), style, z);
+    clearTimeout(saveZoom);
+    saveZoom = setTimeout(() => savePictureSize(z), 400);
+  });
+}
+
+// The country menu (1.32.1, Vlad: "a drop down menu with country selection (USA, Canada, Europe)"): all of
+// them, or one of the three. A single country still works in the address (#/outnow?country=FR), and is then
+// listed as well so the menu says what is shown.
+function outnowCountries(lands, country, opt) {
+  const one = /^[A-Z]{2}$/.test(country) && country !== 'US' && country !== 'CA';
+  return html`<select class="input" id="on-country" aria-label="Country">${opt('', 'All countries', !country)}
+    ${opt('US', 'USA', country === 'US')}${opt('CA', 'Canada', country === 'CA')}${opt('europe', 'Europe', country === 'europe')}
+    ${country === 'america' ? opt('america', 'USA and Canada', true) : ''}${one ? opt(country, countryName(country), true) : ''}</select>`;
+}
+
+async function outnowTitle(kind, tmdbId) {
+  let d;
+  try {
+    d = await api.get(`/api/outnow/${kind}/${tmdbId}`);
+  } catch {
+    mount(view(), html`<div class="page"><div class="empty"><h3>No longer on Out Now</h3>
+      <p>It has left the list — it is older than a month, or it is on this server now.</p>
+      <p><a class="btn" href="#/outnow">Back to Out Now</a></p></div></div>`);
+    return;
+  }
+  const isShow = kind === 'show';
+  const chips = [];
+  if (d.year) chips.push(html`<span class="chip-g">${d.year}</span>`);
+  chips.push(html`<span class="chip-g score">${d.label}</span>`);
+  if (d.rank) chips.push(d.when === 'soon'
+    ? html`<span class="chip-g score" title="How anticipated, among the coming year’s ${isShow ? 'series' : 'films'}">#${d.rank} most anticipated</span>`
+    : html`<span class="chip-g score" title="How popular on TMDB, among this month’s ${isShow ? 'series' : 'films'}">#${d.rank} most popular</span>`);
+  if (isShow && d.seasons) chips.push(html`<span class="chip-g">${d.seasons} season${d.seasons === 1 ? '' : 's'}</span>`);
+  if (!isShow && d.runtime) chips.push(html`<span class="chip-g">${fmtRuntime(d.runtime)}</span>`);
+  if (d.rating) chips.push(html`<span class="chip-g score" title="TMDB rating">★ ${d.rating.toFixed(1)}</span>`);
+  for (const g of (d.genres || []).slice(0, 4)) chips.push(html`<span class="chip-g">${g}</span>`);
+  const people = isShow ? d.creators : d.directors;
+  const facts = [
+    d.original_title && d.original_title !== d.title ? ['Original title', d.original_title] : null,
+    people?.length ? [isShow ? 'Created by' : 'Directed by', people.join(', ')] : null,
+    isShow && d.networks?.length ? ['Network', d.networks.join(', ')] : null,
+    [d.when === 'soon' ? 'Coming' : 'Released', onDate(d.release_date)],
+    // 1.30.0: the dates in this server's region, beside TMDB's first-anywhere date
+    d.local_release?.cinema ? [`In cinemas (${d.local_release.country})`, onDate(d.local_release.cinema)] : null,
+    d.local_release?.digital ? [`Digital (${d.local_release.country})`, onDate(d.local_release.digital)] : null,
+  ].filter(Boolean);
+  const cast = d.cast || [];
+  mount(view(), html`${stageHtml(d.backdrop)}
+    <article class="detail outnow-detail">
+      <section class="d-hero">
+        <div class="d-head">
+          <h1 class="d-title">${d.title}</h1>
+          ${d.tagline ? html`<p class="d-tagline">${d.tagline}</p>` : ''}
+          <div class="chips">${chips}</div>
+          ${d.overview ? html`<p class="d-overview">${d.overview}</p>` : ''}
+          <div class="actions d-actions">
+            ${d.on_server && d.item_id ? html`<a class="btn primary" href="#/item/${d.item_id}">${icon('play')}<span class="lbl">On the server</span></a>` : ''}
+            ${d.trailer ? html`<button class="btn primary" id="outnow-trailer">${icon('film')}<span class="lbl">Trailer</span></button>` : ''}
+            <button class="btn glass-btn ${d.in_watchlist ? 'on' : ''}" id="list-btn" title="My list">${icon(d.in_watchlist ? 'check' : 'plus')}<span class="lbl">My list</span></button>
+            <button class="btn glass-btn ${d.watched ? 'on' : ''}" id="watched-btn" title="${d.watched ? 'Watched — mark as unwatched' : 'Mark as watched'}">${icon('eye')}<span class="lbl">${d.watched ? 'Watched' : 'Mark watched'}</span></button>
+            <a class="btn glass-btn" href="${safeUrl(d.tmdb_url)}" target="_blank" rel="noopener noreferrer">${icon('external')}<span class="lbl">On TMDB</span></a>
+            ${/^tt\d+$/.test(d.imdb_id || '') ? html`<a class="btn glass-btn" href="${safeUrl(`https://www.imdb.com/title/${d.imdb_id}/`)}" target="_blank" rel="noopener noreferrer">${icon('external')}<span class="lbl">On IMDb</span></a>` : ''}
+            <button class="btn glass-btn icon" id="more-btn" aria-label="More actions">${raw('<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>')}</button>
+          </div>
+          ${d.owned ? html`<p class="outnow-owned">This is on your server now.</p>` : ''}
+        </div>
+      </section>
+      ${cast.length ? html`<section class="glass d-panel"><h2>Cast</h2><div class="cast-row">${cast.map(c => html`
+        <span class="face"><span class="ph">${c.name[0]}</span><span class="n">${c.name}</span><span class="c">${c.character || ''}</span></span>`)}</div></section>` : ''}
+      <section class="glass d-panel d-info">
+        <div class="card poster"><div class="frame">${d.poster ? html`<img loading="lazy" src="${img(d.poster, 342)}" alt="">` : genPoster(d)}</div></div>
+        <div><div class="about-head"><h2>About</h2></div>
+          <dl class="outnow-facts">${facts.map(([k, v]) => html`<dt>${k}</dt><dd>${v}</dd>`)}</dl></div>
+      </section>
+      ${outnowCredit()}
+    </article>`);
+  wireStage();
+  $('#outnow-trailer')?.addEventListener('click', () => openTrailer(d.trailer));
+  const base = `/api/outnow/${kind}/${tmdbId}`;
+  $('#list-btn').addEventListener('click', async () => {
+    const on = !d.in_watchlist;
+    try {
+      await api.post(`${base}/watchlist`, { on });
+      d.in_watchlist = on;
+      const b = $('#list-btn');
+      b.classList.toggle('on', on);
+      mount(b, html`${icon(on ? 'check' : 'plus')}<span class="lbl">My list</span>`);
+      toast(on ? `Added ${d.title} to My list` : `Removed ${d.title} from My list`);
+    } catch (ex) { toast(ex.message, 'error'); }
+  });
+  const setWatched = async (watched) => {
+    try {
+      await api.post(`${base}/watched`, { watched });
+      toast(watched ? `Marked ${d.title} watched` : `Marked ${d.title} unwatched`);
+      refreshView();
+    } catch (ex) { toast(ex.message, 'error'); }
+  };
+  $('#watched-btn').addEventListener('click', () => setWatched(!d.watched));
+  // The ⋮ menu a library title has: watched, and for an administrator the editor, Refresh Metadata and
+  // Fix match — the same functions, sent to Out Now's copies of their endpoints by the id "movie-123".
+  $('#more-btn').addEventListener('click', (e) => popMenu(e.currentTarget, [
+    { label: d.watched ? 'Mark as unwatched' : 'Mark as watched', action: () => setWatched(!d.watched) },
+    ...(state.user.is_admin ? adminItemMenu({ ...d, kind }) : []),
+  ]));
+}
+
+export const views = { home, library, item, search, collection, person, mylist, guide, pick, outnow, outnowTitle };

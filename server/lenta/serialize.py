@@ -25,6 +25,15 @@ def resolution_label(width: int | None, height: int | None) -> str:
     return "SD"
 
 
+def _profile(f: dict) -> str | None:
+    """The codec's profile. Files scanned before 1.18.0 have none stored; HEVC's follows from how the picture is kept."""
+    if f.get("profile"):
+        return f["profile"]
+    if f.get("video_codec") == "hevc" and f.get("pix_fmt"):
+        return {"yuv420p": "Main", "yuv420p10le": "Main 10"}.get(f["pix_fmt"])
+    return None
+
+
 def file_info(row) -> dict:
     from . import subtitles as subs_mod
     from .languages import normalize
@@ -34,7 +43,8 @@ def file_info(row) -> dict:
     return {
         "id": f["id"], "container": f.get("container"), "size": f.get("size"), "duration": f.get("duration"),
         "bitrate": f.get("bitrate"), "video_codec": f.get("video_codec"), "width": f.get("width"),
-        "height": f.get("height"), "hdr": bool(f.get("hdr")),
+        "height": f.get("height"), "hdr": bool(f.get("hdr")), "fps": f.get("fps"),
+        "profile": _profile(f),
         "resolution": resolution_label(f.get("width"), f.get("height")),
         "filename": (f.get("path") or "").rsplit("/", 1)[-1],
         "audio": [{"index": a["index"], "codec": a.get("codec"), "channels": a.get("channels"),
@@ -44,7 +54,7 @@ def file_info(row) -> dict:
                        "lang": normalize(s.get("language")), "title": s.get("title"), "forced": s.get("forced"),
                        "text": s.get("text"), "image": s.get("image"), "external": bool(s.get("external")),
                        "downloaded": bool(s.get("downloaded")), "dl_id": s.get("dl_id"),
-                       "hearing_impaired": bool(s.get("hearing_impaired"))} for s in subs],
+                       "hearing_impaired": bool(s.get("hearing_impaired")), "provider": s.get("provider")} for s in subs],
     }
 
 

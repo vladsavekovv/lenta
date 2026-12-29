@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
-from . import auth, subtitles, transcode
+from . import activity, auth, subtitles, transcode
 from .api_library import get_item, next_episode_id
 from .config import DEV_VP9, FFMPEG, FFPROBE
 from .db import db, jloads, now
@@ -52,6 +52,7 @@ class PlaybackBody(BaseModel):
     subtitle_key: str | None = None
     caps: Caps = Caps()
     replace_session: str | None = None
+    convert: bool = False        # the picture did not come up when it was only repackaged: re-encode it (1.38.5)
 
 
 def _file_row(file_id: int) -> dict:
@@ -65,6 +66,25 @@ def _file_row(file_id: int) -> dict:
     return f
 
 
+def _stamp(pkt: dict) -> float | None:
+    try:
+        return float(pkt.get("pts_time") or pkt.get("dts_time"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _probe_at(path: str, interval: str) -> tuple[list[float], float, bool]:
+    """(the keyframes ffprobe read there, the file's start_time, whether the very first packet was a keyframe)."""
+    out = subprocess.run([FFPROBE, "-v", "error", "-select_streams", "v:0", "-read_intervals", interval,
+                          "-show_entries", "packet=pts_time,dts_time,flags:format=start_time", "-of", "json", path],
+                         capture_output=True, timeout=30)
+    said = json.loads(out.stdout or b"{}")
+    packets = said.get("packets", [])
+    keys = [_stamp(p) for p in packets if "K" in (p.get("flags") or "")]
+    return ([k for k in keys if k is not None], float(said.get("format", {}).get("start_time") or 0),
+            bool(packets) and "K" in (packets[0].get("flags") or ""))
+
+
 def _stream_start(path: str, t: float) -> tuple[float, float]:
     """(keyframe, origin): the last video keyframe at or before t, and the file's start_time.
 
@@ -73,41 +93,63 @@ def _stream_start(path: str, t: float) -> tuple[float, float]:
     where the stream begins; the player then reads the exact time from the stream itself (it carries
     the film's own timestamps, see transcode.build_command) and subtracts origin.
     ffprobe's read window uses absolute timestamps while -ss counts from start_time, so both are
-    converted. Rounded up to the microsecond so the seek can't fall back to the previous keyframe.
+    converted.
+
+    1.38.5: the file's own index is asked first, for one single packet. Until then fifteen seconds of film were
+    read from the disk every time, and the file was opened once more only for its start_time.
     """
     origin = 0.0
     try:
-        fmt = subprocess.run([FFPROBE, "-v", "error", "-show_entries", "format=start_time", "-of", "json", path],
-                             capture_output=True, timeout=20)
-        origin = float(json.loads(fmt.stdout or b"{}").get("format", {}).get("start_time") or 0)
+        keys, origin, first = _probe_at(path, f"{max(t, 0):.6f}%+#1")
+        if t <= 0:
+            return 0.0, origin
+        if origin:                                  # the first question was asked in the wrong place
+            keys, origin, first = _probe_at(path, f"{origin + t:.6f}%+#1")
+        if first and keys and keys[0] <= origin + t + 1e-6:
+            return _from_start(keys[0], origin, t), origin
     except (subprocess.SubprocessError, OSError, ValueError):
-        pass
-    if t <= 0:
-        return 0.0, origin
-    target = origin + t
+        if t <= 0:
+            return 0.0, origin
+    keys = _keyframes_before(path, origin + t)      # no index to ask (a .ts recording): look for it
+    return (_from_start(max(keys), origin, t) if keys else t), origin
+
+
+def _from_start(key: float, origin: float, t: float) -> float:
+    return min(t, max(0.0, math.ceil((key - origin) * 1e6) / 1e6))
+
+
+def _keyframes_before(path: str, target: float) -> list[float]:
+    """The keyframes at or before target (absolute), from the nearest stretch of film that has any."""
     try:
         for window in (15, 60, 300):
-            out = subprocess.run([FFPROBE, "-v", "error", "-select_streams", "v:0",
-                                  "-read_intervals", f"{max(target - window, 0):.6f}%{target + 0.5:.6f}",
-                                  "-show_entries", "packet=pts_time,dts_time,flags", "-of", "json", path],
-                                 capture_output=True, timeout=30)
-            keys = []
-            for pkt in json.loads(out.stdout or b"{}").get("packets", []):
-                if "K" not in (pkt.get("flags") or ""):
-                    continue
-                try:
-                    stamp = float(pkt.get("pts_time") or pkt.get("dts_time"))
-                except (TypeError, ValueError):
-                    continue
-                if stamp <= target + 1e-6:
-                    keys.append(stamp)
-            if keys:
-                return min(t, max(0.0, math.ceil((max(keys) - origin) * 1e6) / 1e6)), origin
-            if target - window <= 0:
-                break
+            keys, _, _ = _probe_at(path, f"{max(target - window, 0):.6f}%{target + 0.5:.6f}")
+            keys = [k for k in keys if k <= target + 1e-6]
+            if keys or target - window <= 0:
+                return keys
     except (subprocess.SubprocessError, OSError, ValueError):
         pass
-    return t, origin
+    return []
+
+
+# ---- a start that can be decoded (1.38.5) --------------------------------------------------------------------------
+# Many films, Blu-ray copies above all, are made with "open groups": the pictures after a keyframe may still speak of
+# pictures before it. Played from the beginning that is no matter. Begun in the middle, some of those keyframes cannot be
+# played by a browser at all: Chrome stops at the second picture and shows nothing. FFmpeg, told to be as strict, stops at
+# the same ones, so it is asked before the browser is, and such a start is converted. (Beginning one keyframe earlier does
+# not help: the browser jumps to the place asked for by way of the nearest keyframe, which is the bad one again.)
+CHECK_FRAMES = 40
+
+
+def _starts_cleanly(path: str, key: float) -> bool:
+    if key <= 0 or transcode.no_index(path):
+        return True                                 # there FFmpeg comes in somewhere before the keyframe: it always objects
+    try:
+        out = subprocess.run([FFMPEG, "-v", "error", "-nostdin", "-err_detect", "explode",
+                              "-ss", f"{transcode.seek_to(path, key):.6f}", "-i", path, "-map", "0:v:0", "-an", "-sn",
+                              "-frames:v", str(CHECK_FRAMES), "-f", "null", "-"], capture_output=True, timeout=4)
+    except (subprocess.SubprocessError, OSError):
+        return True                                 # not able to tell is not a no: go on as before
+    return b"unref short failure" not in out.stderr and b"Error submitting packet" not in out.stderr
 
 
 def _beyond(f: dict, caps: Caps) -> str | None:
@@ -226,6 +268,8 @@ def start_playback(body: PlaybackBody, user: dict = Depends(auth.current_user)):
     mode, reason = decide(f, body)
     if DEV_VP9 and mode == "remux":
         mode, reason = "transcode", "Development VP9 mode"
+    if body.convert and mode == "remux":
+        mode, reason = "transcode", "The film as it is did not come up on this screen, so it is converted"
     # The quality the encoder is actually given. Only a converted stream is ours to size: a direct play
     # is the file itself and a remux copies the picture, so neither has a quality to clamp.
     quality = (clamp_quality(body.caps, body.quality, f["height"] or 0)
@@ -263,6 +307,18 @@ def start_playback(body: PlaybackBody, user: dict = Depends(auth.current_user)):
     # Begin the stream on the keyframe at or before the wanted position (see _stream_start);
     # the player then skips the few seconds of lead-in, so playback still starts exactly where asked.
     start, origin = _stream_start(f["path"], wanted)
+    # Two questions to the file, asked at the same time: does its sound go on to the end, and can it be begun here.
+    chosen = next((a for a in f["audio"] if a["index"] == body.audio_index), f["audio"][0] if f["audio"] else None)
+    sound = threading.Thread(target=transcode.sound_end, args=(f["path"], chosen["index"], float(f["duration"] or 0), origin),
+                             daemon=True) if chosen else None
+    if sound:
+        sound.start()
+    clean = mode != "remux" or _starts_cleanly(f["path"], start)
+    if sound:
+        sound.join(transcode.SOUND_END_TIME + 0.5)
+    if not clean:
+        mode, reason = "transcode", "This film can't be started at this point as it is, so it is converted"
+        result.update(mode=mode, reason=reason, encoder=transcode.hw["encoder"])
     burn = None
     if body.subtitle_key:
         sub = next((s for s in f["subtitles"] if s["key"] == body.subtitle_key), None)
@@ -271,6 +327,7 @@ def start_playback(body: PlaybackBody, user: dict = Depends(auth.current_user)):
     session = transcode.start_session(user=user, item={**item, "display_title": display}, f=f, mode=mode,
                                       quality=quality, start=start, audio_index=body.audio_index,
                                       burn_sub_index=burn, origin=origin)
+    session.lead = max(0.0, wanted - start)
     result.update(url=f"/api/hls/{session.id}/index.m3u8", offset=start, lead=round(wanted - start, 3), origin=origin,
                   session_id=session.id,
                   burned_subtitle=body.subtitle_key if burn is not None else None)
@@ -383,6 +440,7 @@ def hls_playlist(sid: str, user: dict = Depends(auth.current_user)):
     if not transcode.wait_for(session, path, timeout=45):
         detail = session.error or "The server could not start this stream in time"
         raise HTTPException(500, detail[-400:])
+    transcode.first_list(session, path)
     return PlainTextResponse(path.read_text(), media_type="application/vnd.apple.mpegurl",
                              headers={"Cache-Control": "no-cache"})
 
@@ -434,6 +492,10 @@ class ProgressBody(BaseModel):
     play_id: str | None = None
     mode: str | None = None
     quality: str | None = None
+    # 1.26.13: the name this device was given (Settings › Media pages), kept with the watch state so the
+    # history can say where a title was watched. Optional — an older page sends none, and nothing changes.
+    # Trimmed, never refused: a refused report would stop progress being saved at all.
+    device: str | None = None
 
 
 @router.post("/progress")
@@ -452,6 +514,9 @@ def report_progress(body: ProgressBody, user: dict = Depends(auth.current_user))
                                 "updated": time.time()}
         for k in [k for k, v in now_playing.items() if time.time() - v["updated"] > 60]:
             now_playing.pop(k, None)
+    if item["kind"] in ("track", "book"):         # films and channels are measured by the check-ins (players.py)
+        activity.tell("listen", user_id=user["id"], device=(body.device or "").strip()[:40], item_id=item["id"],
+                      state=body.state or "playing", position=body.position, duration=body.duration or 0)
     if item["kind"] not in ("movie", "episode", "book") or not body.duration:
         return {"ok": True}
     # Finished at 92 %, or inside the last two minutes (end credits) of anything longer than 20 minutes.
@@ -460,21 +525,22 @@ def report_progress(body: ProgressBody, user: dict = Depends(auth.current_user))
         done = body.position / body.duration >= 0.97 and body.duration - body.position < 60
     else:
         done = body.position / body.duration >= 0.92 or (body.duration > 1200 and body.duration - body.position < 120)
+    device = (body.device or "").strip()[:40] or None
     with db() as con:
         prev = con.execute("SELECT completed FROM watch_state WHERE user_id = ? AND item_id = ?",
                            (user["id"], item["id"])).fetchone()
         if done:
-            con.execute("INSERT INTO watch_state(user_id, item_id, position, duration, completed, play_count, updated_at) "
-                        "VALUES(?, ?, 0, ?, 1, 1, ?) ON CONFLICT(user_id, item_id) DO UPDATE SET position = 0, "
+            con.execute("INSERT INTO watch_state(user_id, item_id, position, duration, completed, play_count, updated_at, device) "
+                        "VALUES(?, ?, 0, ?, 1, 1, ?, ?) ON CONFLICT(user_id, item_id) DO UPDATE SET position = 0, "
                         "duration = excluded.duration, completed = 1, updated_at = excluded.updated_at, "
-                        "play_count = play_count + (completed = 0)",
-                        (user["id"], item["id"], body.duration, now()))
+                        "play_count = play_count + (completed = 0), device = COALESCE(excluded.device, device)",
+                        (user["id"], item["id"], body.duration, now(), device))
         elif body.position > 15 or prev:
-            con.execute("INSERT INTO watch_state(user_id, item_id, position, duration, completed, updated_at) "
-                        "VALUES(?, ?, ?, ?, 0, ?) ON CONFLICT(user_id, item_id) DO UPDATE SET "
+            con.execute("INSERT INTO watch_state(user_id, item_id, position, duration, completed, updated_at, device) "
+                        "VALUES(?, ?, ?, ?, 0, ?, ?) ON CONFLICT(user_id, item_id) DO UPDATE SET "
                         "position = excluded.position, duration = excluded.duration, completed = 0, "
-                        "updated_at = excluded.updated_at",
-                        (user["id"], item["id"], body.position, body.duration, now()))
+                        "updated_at = excluded.updated_at, device = COALESCE(excluded.device, device)",
+                        (user["id"], item["id"], body.position, body.duration, now(), device))
     if done and not (prev and prev["completed"]):
         from . import events                       # 1.26.0: "finished", once, the moment it becomes true
         events.publish("finished", {"item_id": item["id"], "kind": item["kind"]},

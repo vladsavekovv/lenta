@@ -1,6 +1,7 @@
 // One Settings page for everything (the gear in the top bar): a sidebar with groups, items and sub-items
 // on the left, the chosen page on the right. Everyone has "My settings"; administrators also get the server,
 // library, media and advanced pages (what used to be Server admin).
+import { renderActivity } from './activity.js';
 import { renderRail, state } from './app.js';
 import { renderSettings } from './settings.js';
 import { renderAdminPage } from './admin.js';
@@ -18,12 +19,14 @@ export const NAV = [
     ] },
     { id: 'app', label: 'LENTA app', icon: 'phone' },
     { id: 'account', label: 'Account', icon: 'user' },
+    { id: 'my-activity', label: 'My activity', icon: 'stats', viewer: true },      // the administrator's is under Server, with everybody's
     { id: 'about', label: 'About', icon: 'info' },
   ] },
   { title: 'Server', admin: true, items: [
     { id: 'dashboard', label: 'Dashboard', icon: 'grid' },
     { id: 'general', label: 'General', icon: 'sliders' },
     { id: 'users', label: 'Users', icon: 'users' },
+    { id: 'activity', label: 'Activity', icon: 'stats' },
     { id: 'assistants', label: 'Assistants', icon: 'lock' },
     { id: 'network', label: 'Network', icon: 'globe' },
   ] },
@@ -61,6 +64,7 @@ function pages() {
   for (const g of NAV) {
     if (g.admin && !state.user?.is_admin) continue;
     for (const it of g.items) {
+      if (it.viewer && state.user?.is_admin) continue;
       if (it.children) it.children.forEach(c => { out[c.id] = { label: c.label, group: g.title, parent: it }; });
       else out[it.id] = { label: it.label, group: g.title, parent: null };
     }
@@ -132,7 +136,7 @@ export async function renderSettingsPage(page, q = new URLSearchParams()) {
       <button type="button" class="sset-menu-btn" aria-expanded="false">${icon('menu')}<span>${info.group} › ${info.label}</span>${icon('chevron-down')}</button>
       <div class="sset-list">
         ${NAV.filter(g => !g.admin || state.user.is_admin).map(g => html`<div class="sset-group">${g.title}</div>
-          ${g.items.map(it => (it.children ? parent(it) : item(it)))}`)}
+          ${g.items.filter(it => !it.viewer || !state.user.is_admin).map(it => (it.children ? parent(it) : item(it)))}`)}
       </div>
     </aside>
     <main class="sset-main">
@@ -157,6 +161,7 @@ export async function renderSettingsPage(page, q = new URLSearchParams()) {
   });
   const body = $('#sset-body');
   if (page === 'about') await renderAbout(body);      // read-only: not one of the settings pages, no Save bar
+  else if (page === 'activity' || page === 'my-activity') await renderActivity(body, q, page);
   else if (USER_PAGES.has(page)) await renderSettings(body, page);
   else await renderAdminPage(page, body, q);
 }

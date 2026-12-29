@@ -143,7 +143,8 @@ check("no title of anything in the library appears in the list", not any(t in te
 # titles — those come only to an assistant key with the `titles` scope (test_assistant.py).
 KEYS = {"device_id", "kind", "name", "item_id", "channel_id", "state", "position_s", "duration_s", "seen_s",
         "last_command", "audio", "audio_options", "subtitles", "subtitle_options", "can_skip_intro", "has_next",
-        "volume", "muted", "small", "quality", "album_id", "photo_index", "photo_count"}
+        "volume", "muted", "small", "quality", "album_id", "photo_index", "photo_count",
+        "paused_by"}      # 1.26.14, on purpose: who paused it — LENTA's own state, nothing from TMDB
 check(f"each device carries only the agreed keys", all(set(p) == KEYS for p in answer.get("players", [])))
 check("the top of the answer keeps its meaning (item_id, state)", "item_id" in answer and "state" in answer)
 # A stale command expires, and a silent device drops off. One wait covers both.

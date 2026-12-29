@@ -1,5 +1,697 @@
 # Changelog
 
+## 1.40.1 — going back in a channel on a television
+
+**On a television that plays channels with its own player, a channel watched back could jump eight seconds ahead and then
+stop.** Such a player takes any list without an end for a broadcast and goes on near the end of it, and the past comes in
+faster than it is watched. LENTA now shows it no more of the list than comes next. Computers and phones were not affected.
+
+**A channel opened twice in quick succession could keep the provider's only place for forty seconds**, and the next channel
+was refused with "gives LENTA 1 channel at a time" although nobody was watching. The first of the two is let go at once now.
+
+## 1.40.0 — go back in a channel, up to 24 hours
+
+**A television channel can be watched from any moment of the last day**, where the provider keeps it and says so in its list
+(the "catch-up" of an M3U list). A small clock with an arrow marks those channels, on their tiles and in the guide.
+
+### In the player
+- **A bar for the programme that is on, with the time of day under it.** Press on it, or use back 10 and forward 30 seconds.
+- **From the beginning**: the programme that is on starts again; pressed once more, the one before it. The other way there is
+  Next programme.
+- **LIVE says you are watching the present.** Behind it, the same place says how far behind, and a press goes back to live.
+- **Pause for as long as you like.** After a minute the place at the provider is given back; Play goes on from where it stood.
+- It is the same on a computer, a phone, in the small player and with a television's remote: ◀ and ▶ go back and forward, ▼ goes
+  to the buttons.
+
+### In the guide
+- **What has already been on can be watched**: go Earlier, press a programme, From the beginning. The guide keeps the last day
+  for this; until now it kept six hours.
+
+### What stays as it was
+- Channels from a tuner, and channels whose provider keeps nothing, look and work as before.
+- Only LENTA talks to the provider. How the past is asked for stays on the server, as the address of the channel does.
+- Watching the past takes the same place at the provider as watching live. If somebody else has it, LENTA says so.
+- If the provider does not have the moment you asked for, LENTA says so and the channel goes on live.
+
+## 1.39.0 — Video and Audio on a title's page, channels that appear sooner, and your own banner as it is
+
+### What a film is made of, and its soundtrack, before it starts
+- **Two buttons on a title's page, after Subtitles: Video and Audio.** Video says what the picture is, such as "1080p (HEVC
+  Main)", with its size, colours, frames, bitrate and file, and lets you choose when a film is kept in two versions. Audio lists
+  the soundtracks, such as "English (AAC 5.1)", with a tick at the one that plays. Press another and the film plays with it.
+- **The soundtrack you pick is remembered**, for you alone and for that film; for a series, for the whole series. It counts
+  before the language in Settings, and "Choose automatically again" takes it back. Picking it in the player is remembered too.
+- On a series the two buttons are about the episode Play would start, and say which. They work on the phone and with a
+  television's remote.
+
+### Channels from the internet appear sooner
+- A channel took three seconds longer than it had to: FFmpeg looked at three seconds of the broadcast before it began, and a
+  broadcast comes no faster than it is shown. Half a second is enough; a channel for which it is not gets the longer look on
+  its second try.
+- The first pieces of a channel are half a second long instead of one, the graphics card no longer holds pictures back on the
+  way in and out, and the page fetches its player while the channel starts, not after it.
+- The log says how long each channel took, and how much of that was the provider.
+
+### Your own picture behind a themed section
+- **It was cut to one shape and blurred on purpose**, as the painted backgrounds are. Now it is shown whole and as sharp as it was
+  sent. LENTA makes a small one larger and a very large one smaller, finds the part worth seeing and keeps that in view on a
+  phone, and lays a light shade under the words only. A picture uploaded before has to be uploaded once more.
+
+## 1.38.7 — films start at once again
+
+**With 1.38.6 every film took about twenty seconds to start**, from the beginning as well. To find out whether a soundtrack
+goes on to the end of a film, LENTA had the whole film read through, was stopped by its own time limit, and asked again the
+next time. The same question now reads a few megabytes, is asked once per film, and never holds a film up for more than
+three seconds, whatever the disk does.
+
+## 1.38.6 — a film goes on whatever its soundtrack is like
+
+**A film with a soundtrack added to it could stop with "Attempting to append to the audio SourceBuffer, but it does not
+exist".** A browser makes room for sound only when a stream begins with some. A soundtrack that is empty for a while, that
+lies far behind its picture in the file, or that ends before the film does leaves pieces with a picture only, and the film
+stopped or never started. LENTA now reads the sound on its own, beside the picture, and fills what is missing with
+silence. What is there stays exactly where it belongs.
+
+**A film taken up again could show its picture and then stand still for some seconds.** The player was given a list with a
+single piece in it and looked for more only ten seconds later. It hung on a tenth of a second whether that happened. Now
+the first list is long enough to get going with.
+
+## 1.38.5 — a film goes on where you left it, and LENTA survives a restart of the NAS
+
+**Taking up a film in the middle could end in a black picture and a turning circle.** It was not the speed of the server.
+LENTA asked FFmpeg to begin at one point of the film and FFmpeg began at the one before, up to ten seconds earlier: the
+picture first, the sound only seconds later. From the very start of a film all was well, which is why it looked like bad
+luck. Now picture and sound begin together, exactly where they should.
+
+- Films made with "open groups" (many copies of Blu-rays) lost what a browser needs to read the picture. It is sent along.
+- Some places in such films cannot be a beginning at all. LENTA finds that out first, and converts the film from there.
+- And if a picture still does not come within a few seconds, the film is converted. Until now the same stream was built
+  again, and failed again.
+- The place in the film is found from its index instead of by reading fifteen seconds of it.
+
+**When the disk with LENTA's data went away and came back, LENTA stayed broken until it was restarted by hand.** It kept
+the files it had open on the old connection. Now a short break heals by itself, and after a longer one LENTA starts itself
+anew as soon as the disk answers. Meanwhile the page says what is the matter and tries again on its own.
+
+- The service no longer holds on to a network share that has been mounted again since.
+- If the data folder is not there when the machine starts, LENTA waits for it.
+
+## 1.38.4 — the guide comes back, and says so when it does not
+
+**With an internet provider the guide could disappear.** One programme without a proper date was enough for LENTA to
+throw the whole guide away. Now that one programme is left out and the rest is kept.
+
+- The guide is always asked for right after the channel list. On its own, a provider may answer with an empty one.
+- An empty guide no longer counts as a guide: what was known stays, and LENTA asks again after half an hour, not twelve.
+- An update or a restart does not ask for it again when it has already come.
+- The guide page and Settings › Live TV say what went wrong and when LENTA asks again.
+
+## 1.38.3 — the menu of Settings moves under a finger again
+
+**On a phone, the menu of Settings could not be scrolled**, so everything below the edge of the screen was out of reach.
+It kept a rule from the sidebar on a computer: do not pass scrolling on to the page. Chrome used to ignore that where a
+box has nothing to scroll itself, and since version 144 it does not. The Android app uses the Chrome of the phone, so it
+came with an update of the phone and not of LENTA.
+
+## 1.38.2 — what you start yourself is yours, and who is online
+
+**Signing out in one browser signed you out in all of them.** Now it ends only the one you are in. Changing the password
+still ends them all, which is what to do about a device that was lost.
+
+**Channels on Home in your order.** Edit a section of channels and press Reorder: drag them, or choose *Most watched
+first*, which goes on putting itself in order. What you Apply in these windows is saved; there is no second Save to press
+on the page behind them.
+
+**The activity pages keep themselves up to date, all of it together**, every five seconds. Only the box at the top did,
+so it could say that somebody was watching while his own tile below said he never had. They also have a Back button.
+
+**Activity shows who is online**: a green dot for somebody who has LENTA open, watching or not, and on which device; a
+red one for somebody who has not, and when they were last here. An assistant that may read the activity sees it too.
+
+**Activity said "Started by Jarvis" of a film opened by hand.** When Jarvis opens LENTA in a browser he leaves a mark in the
+address, and it stays there for as long as the tab lives. The first film after every reload was put down to him. The mark
+now counts once, for the film he opened. Wrong ones already in the history are put right when this version starts.
+
+## 1.38.1 — Activity opens while a film is being converted
+
+**The Activity page said "could not be read" while a film was playing**, when that film was being converted at its original
+quality. It looked for a limit that "original" does not have. My activity and an assistant's "who is watching now" broke
+the same way. What was watched meanwhile was written down all the same.
+
+## 1.38.0 — Activity: who watched what, where, and how well it went
+
+**A new page in Settings, Activity, for the administrator.** LENTA knew where each film was left and nothing else: not
+how long anybody watched, nor on which screen, and Live TV left no trace. From now on it keeps a history of every user,
+the administrator included, forever. The page shows what is on this minute, hours by day and by hour of the week, what
+was watched most, on which screens, and how it was sent to them. Each user has a tile that opens their own page, down to
+a single evening minute by minute: when the picture came, when it was paused, where it stood still.
+
+**What counts is the time the picture moved**, not the time a film stood paused, and it is counted in the hour it was
+watched in. It starts on the day this version is installed; what was watched before has no hours.
+
+**How well it plays**: how long each device waits for a picture, where it stands still, which channels give trouble, what
+did not start and why, and why the server had to convert.
+
+**"Worth knowing"** says what nobody would go looking for: that at this pace a series ends in January, that a tablet has
+everything converted, how many films nobody has ever opened. It is counted by rules on the server and sent nowhere.
+
+**Every user has "My activity"**, with their own numbers and nobody else's. It says that the administrator can see them too.
+
+**Assistants are in it.** What each key did, what worked, what did not and why, how many hours of watching it started,
+and what it was asked for that LENTA could not find, with a button to teach it what was meant.
+
+**An assistant can read it**, if its key is given the new right "Everybody's activity": who watched what and where, who is
+watching now, and its own usage. Only on an administrator's account, only reading, and off until it is ticked. It can put
+the page on a screen as well.
+
+A history can be taken away as a table, and one user's can be deleted.
+
+## 1.37.0 — Live TV for a voice assistant, and Back that goes back
+
+**A channel is found by how its name sounds.** Most channels are written in Latin letters and said in Bulgarian, and of
+29 names said that way LENTA found eleven. „Макс Спорт едно", „ейч би о" and „Нова Нюз" now find Max Sport 1, HBO and Nova
+News, and „БНТ" is БНТ 1. A name that was found before is found as before; two that fit are both offered.
+
+**"It's on" is said when it is on.** An assistant that opened a channel was told "done" as soon as the page was asked,
+whether or not a picture came. It can now ask to be told when the channel plays, or why it does not: every address of the
+provider is in use (and which channels are on), the channel is not coming, or this screen cannot show it.
+
+**A search in the guide**, for "is there boxing tonight?": words in, a short list out, and how far the guide goes.
+
+**How many channels can be on at once**, and how many are, so an assistant can say so before it is refused.
+
+**Back after changing channel goes back to the page**, on a television as well. It went back through every channel you had
+flipped past, and started each one again; "stop" from an assistant put the channel or film from before back on.
+
+All of this is for assistant keys that may watch, and is listed in the capabilities. Nothing that was there has changed.
+
+## 1.36.3 — channel logos you can see, a guide you can read from the sofa, and what is on
+
+**Channel logos fill their tile.** Many come small, or set in a wide empty border, and stood there as small marks, some
+off to one side. LENTA cuts the border away and draws every logo as large as its tile allows, on every page.
+
+**What's on has a size slider of its own on a television**, beside Earlier and Now; ◀ ▶ move it. It starts at almost
+twice the old size, and with larger letters fewer hours are shown, so that the names still fit. Each television keeps
+its own; computers and phones have no such slider and look as they did.
+
+**The bar under a channel says what is on**, until when, and what comes next, and changes when the programme does.
+
+## 1.36.2 — internet channels that would not play on most screens
+
+**Every internet channel is converted now, on the graphics card.** Most channels failed on my two Samsung televisions,
+and some on the computer, while LENTA was receiving them. The provider's picture was passed on exactly as it came, and
+screens are strict about that: a broadcast is joined in the middle and has breaks. Converted, every screen gets the
+same plain picture. "Send the picture on as it comes" in the provider's menu turns this off. Without a graphics card
+the picture is still passed on, and LENTA converts a channel by itself as soon as a screen says it cannot show it.
+
+**The next channel is never refused because of the last one.** With one address, a channel that had failed was still
+counted as being watched for up to forty seconds after Try again, and the next one was turned away.
+
+**The message says whose fault it is.** "The provider stopped sending this channel" was also shown when the channel was
+coming in and the screen could not show it.
+
+Also: "Show what the stream is doing" in Settings › Live TV opens again. It had asked the wrong address since 1.19.0.
+
+## 1.36.1 — "Add and read it" stopped with an error when the data folder is on a NAS
+
+Adding a playlist in place of the tuner makes a backup of Live TV first, and on my server that failed with "database is
+locked": the data folder is a Windows share, and the share refused the lock SQLite asks for on a new file. The backup is
+made on the server's own disk now and carried over whole, and read back the same way. If a backup cannot be made, the
+page says so in words and nothing is changed. The empty file the failed attempt left behind is ignored.
+
+## 1.36.0 — Live TV from an internet provider, and nobody in the house known to it
+
+**A channel list from an internet provider plays now.** LENTA could read such a list for a year and never play a channel
+from it. Settings › Live TV › Add a playlist: paste the address the provider gave you, and leave "Put it in place of …"
+ticked.
+
+**There is one Live TV, and it shows one provider.** The new one takes the place of the old one: its channels, guide,
+numbers and Home rows step aside and are kept. A backup is made first. "Use this one instead" brings the old one back
+with one press, and a backup can be put back whole from the same page.
+
+**Only the LENTA server speaks to the provider.** The channels, the logos and the guide come to your televisions, phones
+and computers from LENTA, and from nowhere else; the provider sees one player, under the name of the program that
+does the playing, however many are watching. The address you were given is a password: it is shown on no page, given to
+no device and written in no log. Until now a channel's logo sent every device to the provider's own site.
+
+**Each channel once, in its best quality.** Copies for slow lines, the ordinary picture where there is an HD one, 4K where
+there is an HD one, adult channels and test channels start hidden; Settings can show any of them. The Live TV page can
+show one kind of channel at a time — sport, films, documentaries — with the remote as well.
+
+**As many channels at once as you have addresses**, one per line. Any number of people can watch the same channel on one.
+When all are taken, LENTA says which channels are on. The provider is let go ten seconds after the last person leaves.
+
+**A channel that breaks off comes back by itself.** LENTA asks for it again, and the picture goes on. A picture broken off
+in the middle used to leave the player standing there, paused, on a channel LENTA was still receiving; that was so with
+the tuner too.
+
+Also: the channels on the Live TV page no longer stand on grey, and are larger on a television.
+
+## 1.35.1 — libraries open at once on Samsung sets up to 2022, and three things put right there
+
+**A library took nine seconds to open on my 2017 television**, and that was 1.35.0's doing. The engines of 2017 to 2022
+get the height of a picture from a script, a moment after it is drawn; the new library page measured them before that,
+took them for a sixth of their height, and drew six hundred films where sixty fill the screen. It asks for the
+heights first now, that script no longer makes the television lay the page out again for every single picture, and
+the pictures you are looking at are fetched before the ones below them. Home gains from it as well.
+
+**The slider for the size of the pictures works with the remote.** ◀ ▶ change the size, ▲ ▼ leave it. A television keeps
+its own size, on itself: a phone and a computer stay as they are. On the sets of 2017 and 2018 the slider could not have
+changed anything even with a mouse; there it does now.
+
+**"Show what the remote sends" is saved with Save**, like everything else on its page. It saved itself when it was ticked
+and left Save grey; going to another page and back lit Save up, and pressing it then wrote the old answer back.
+
+Also: the menu has the theme's own colour on the 2017 set, and closes as soon as something in it is chosen.
+
+## 1.35.0 — televisions: you are never lost, and it is as quick at the end of a library as at the start
+
+**You are never lost.** Back from a film landed at the top of Home, or at the first film of the library, however far
+you had walked. It now brings you back to the very film, on the same spot of the screen, with the rows as you left
+them; if the film has left its row meanwhile, to what took its place. Back on Home goes to the top first, and from
+there asks before it leaves LENTA; one press used to close the app from five rows down.
+
+**The menu is on the left on every television**, in every theme, one press of ◀ away from any row. It is a strip of
+pictures until you go into it, and then says what everything is. Computers and phones keep the menu where it was.
+
+**The player.** A film opens with nothing selected, so ◀ ▶ skip and OK pauses from the first press; it used to open on
+"Minimize player". Skips add up: four presses of ▶ on a converted film asked the server four times for the same ten
+seconds, and could even throw you back. Now they are forty seconds, asked for once. That goes for every device.
+
+**Quick everywhere.** A library kept every title it had ever shown on the page, and Home drew all of its rows and
+pictures at once. A television now draws what is near the screen and lets go of the rest, and the sets of 2017 to
+2021 fetch a picture only when it is about to be seen. LENTA also sends its pages compressed, a third of the size.
+
+**When something is slow or away.** What you pressed shows it at once, and presses no longer walk the page you are
+leaving. If the server restarts, the television goes on by itself as soon as it answers, instead of standing on
+"This page didn't load" until somebody finds Reload. The last picture of a themed section is no longer cut by the edge
+of the screen. And a film the television did not really start is started again on every kind of browser.
+
+## 1.34.0 — a themed section in your own order, with your own titles
+
+Adding a title of your own to a themed section was a search field far down the dialog, and easy to miss; and the order
+was LENTA's, whatever you thought of it. **Add titles** now stands under the films: it opens your libraries, you choose
+one, and its titles are there as small posters. Press one and it is in, press it again and it is out. Every library is
+offered, and what else fits but had no room on Home. And the films can be **dragged** into the order you want: with
+the mouse, with a finger held on one for a moment, or by pressing one and then the place it should go, which is how it
+works from a television's remote. Home and Explore All keep that order. "Back to LENTA's order" undoes it.
+
+## 1.33.0 — a search that understands you, and themed sections on Home
+
+**Search.** It compared the letters you typed with the letters of a title, and nothing else. One wrong letter
+found nothing; so did words in another order, a director, a genre, or a year. It now takes words in any order
+and looks for them in titles (Bulgarian ones too), people, genres, years, topics and descriptions, so "nolan
+space", "80s horror", "hanks war" and "умирай трудно" find what they should. A misspelled word is put right,
+and the page says so. The plain answer comes first and large, with its Play button; everything else says why it is
+there. Filters for films, shows and what you haven't watched; before you type, your recent searches, the
+genres and the people you have most of. Everything the old search found, it still finds.
+
+**Themed sections.** Home can have wide bands with their own soft background: Christmas, Halloween, Easter,
+Valentine's Day, New Year, or one of your own. Settings › Home screen › New themed section. LENTA fills it by
+rules — what the films are about, their genres, their names — or you choose the titles, or both: take out what
+doesn't belong, add what does, and see the result as you go. A section of your own takes plain words: "World War
+II films", "boxing", "80s action". Twelve titles at most on Home, all of them under Explore All. A holiday can
+come and go by itself (Easter is the Orthodox one, worked out for each year), show between two dates, or stay all
+year. The background can be a picture of yours. The blur is in the picture and not done by the browser, so
+televisions draw it for nothing.
+
+Also: on a phone, short pages no longer start a finger's width too low, and the buttons at the foot of a dialog no longer
+let the text behind them show through.
+
+## 1.32.3 — "next" from Jarvis no longer leaves films running, and a stopped stream says why
+
+Asking Jarvis for the next film left the last one converting on the server for another minute and a half,
+one per film — three at once on the graphics card by the time I had said "next" three times. Jarvis opens
+a film by loading the page at a new address, and a page that was reloaded or replaced told the server the
+film had stopped but never stopped the stream; only the server's clean-up caught it later. Leaving the page
+now ends its stream at once.
+
+The Terminator at 1:05:40 stops with "The stream stopped" every time, and nothing said why: the server had
+made every piece without an error and the browser's console was empty. The player now names what it gave
+up on — in the message itself and in the console — so the next time it happens the reason is on screen.
+
+The page's security policy also stopped the player from doing its stream work in the background (three
+red lines in the console for every film), so that work was done on the page itself. It is allowed now.
+
+## 1.32.2 — a paused film starts again where it stood, and the carousel arrows stay
+
+Pausing a film and pressing play often meant a spinner, then "Try again", and sometimes several presses
+of it. The server stops converting once it is far enough ahead of you — but a paused player keeps asking
+for the list of pieces every few seconds, and every one of those requests started the conversion up
+again. So during a pause the rest of the film was converted, the conversion finished and was cleared a
+minute and a half later, and play had to start a brand new one from the middle of the film, which is the
+step that kept failing. The conversion now stays where it stood for as long as the film is paused, and
+play simply carries on with it.
+
+With the mini player open, the left and right arrows on Home's rows were gone. The mini player rewrote its
+clock in the page every frame, and the rows only re-check whether there is more to scroll after the page
+has been still for a moment — which, with a film playing, it never was. The clock is now written once a
+second, and the rows' check is no longer put off by it.
+
+## 1.32.1 — the preview at its normal size, and the country limit made strict
+
+The preview pop-up on Out Now was enormous — about 790 px wide at my zoom. 1.31.2 sized it from the zoom
+slider instead of the way the rest of LENTA does, so the larger the tiles, the larger the preview. Every
+preview is now the size it has over a tile in a Home row, the main screen — about 600 px at a 1920 px window —
+on every page, over posters or wide pictures, at any zoom.
+
+Out Now also still showed Indian and Nigerian films. The country limit now leaves out any title whose
+country is not known, instead of letting it through; if TMDB will not filter by several countries at once
+it is asked plainly and every title is checked against its own country; and the journal says how many
+titles each refresh kept and left out (`Out Now movie out: kept …, left out …`). The Country menu is now
+just All countries, USA, Canada and Europe.
+
+## 1.32.0 — Out Now from the USA, Canada and Europe, by country
+
+Out Now and Coming soon took whatever was popular on TMDB anywhere in the world, so the lists filled up
+with Indian, Korean, Chinese and Turkish releases I will never watch, and there was no way to narrow them
+by where a film comes from.
+
+- The fetch itself now asks TMDB only for titles whose country of origin is the **USA, Canada or a
+  European country** (the EU, the UK, Ireland, Norway, Switzerland, Iceland, the Balkans and the small
+  states). Russia, Belarus, Turkey, Ukraine and Moldova are left out. Everything else is not fetched,
+  not stored and not shown. A co-production counts when any of its countries is one of these.
+- A **Country** menu on Out Now: all countries, the USA, Canada, the USA and Canada, Europe, or any one
+  European country the list has. The choice stays in the address, like the other filters.
+- A film's country is read from its own details together with its IMDb id — one call instead of the one
+  before — and kept for a month, so the daily refresh asks only about films new to it.
+- A list stored by an older version is fetched again as soon as this one starts, so nothing from
+  elsewhere lingers.
+- For Jarvis: `country=` on `/api/outnow` (codes, or `europe` / `america`), each title's `countries`
+  for a titles key, and capabilities `out_now` version 4.
+
+## 1.31.2 — one preview size for every title
+
+The pop-up that opens when you rest the pointer on a title grew from the width of the tile underneath it.
+Over a poster that is half the size it has over a wide picture, so Out Now — all posters since 1.31.1 —
+and any library drawn as posters showed a cramped little preview (274 px wide at 1920 px, against 513 px
+in a library drawn wide). Near the left edge it was also squeezed rather than moved, so the first column's
+preview was smaller than the rest. Every preview is now the size a library drawn wide gives it, wherever
+the title sits and whatever shape its tile is, and the same height whether or not there is a Play button
+or a rating to show.
+
+## 1.31.1 — Out Now in posters
+
+Out Now showed its titles as wide background pictures whenever the artwork setting asked for wide ones,
+which for a list of new releases means a still from the film instead of the poster that says what it
+is. The Out Now page now always shows posters. Library pages, Home and My list still follow the setting.
+
+## 1.31.0 — subtitles from a file
+
+There was no way to add subtitles by hand. A film had the ones that came inside it or beside it, and
+whatever OpenSubtitles had — and when OpenSubtitles had nothing in Bulgarian, which is often, the file you
+had found yourself on a Bulgarian site could not be used at all.
+
+Now the Subtitles dialog on a title page has **Add from a file**, and the player's subtitle menu has
+**Upload…**. Send one subtitle file (.srt, .vtt, .ass, .ssa or MicroDVD/SubViewer .sub) or an archive of
+them — **.zip, .rar or .7z**, the way those sites hand them out.
+
+- The language is read from each file's name where it says one (`Film.2024.bg.srt`, `Film [Bulgarian].srt`,
+  `film.bul.sdh.srt`); otherwise the language you chose is used. A title word is not taken for a code —
+  `It.Follows.srt` is not Italian.
+- A season's .zip opened on an episode keeps only that episode's file and says which ones it left out.
+- Windows-1251 Cyrillic arrives readable, as with downloads.
+- A MicroDVD .sub counts frames, not seconds. It is now played at the film's own frame rate (unless the
+  file states one), so a 25 fps film no longer drifts four per cent out of step. FFmpeg also could not
+  recognise a short MicroDVD file on its own; it is now told what it is.
+- RAR (4 and 5) and 7z are opened by libarchive, a system library the installer now adds
+  (`libarchive13t64` on Ubuntu 24.04) and the container image carries. LENTA reads it directly, so there
+  is no new Python package and no `unrar`. Without it, .zip still works and a RAR is refused with that said.
+- The same file twice is added once. Picture-based (VobSub) .sub files and password-protected archives
+  are named in the answer and left out.
+- An uploaded track behaves like a downloaded one: it can be chosen, it counts as "already there" for the
+  automatic search, and Remove deletes it. A viewer can upload to the libraries he can see and remove his
+  own uploads. No assistant key can upload.
+- Not offered on a television, which has no file to pick.
+
+## 1.30.0 — one title, any time, with the date as it is today
+
+Jarvis could only read Out Now as lists, so "when is Dune 3 coming out?" went to the web. A title that
+left the lists couldn't be asked about at all. And a title kept on My list never had its release date
+updated, so a film whose release moved showed the old date.
+
+- A title on My list, edited or marked watched now has its release date checked every day, along with
+  everything else.
+- Search Out Now and Coming soon by name. "Dune 3" finds "Dune: Part Three". Numerals, number words and
+  Cyrillic spellings match too.
+- Any film or series can be looked up by its TMDB id, whether it is on a list or not. The date is never
+  more than a day old, and the answer says when it was checked.
+- A film's page shows its cinema and digital dates for your own region, next to TMDB's first date
+  anywhere.
+- When a title is already in your library, its page says so and links to it.
+- Out Now sorted by popularity gives each title its place (#1, #2…), as Coming soon does. The sort was
+  labelled "Most watched", which was wrong. It is TMDB popularity (votes, page views, watchlists), not
+  viewing figures, so it is now "Most popular".
+- A new assistant key could show "never used" for a minute after it had been used, if it took the
+  number of a key that had been deleted.
+- Jarvis gets all of this and still only reads: nothing it asks for is stored or changed on the server.
+
+## 1.29.1 — a long menu could not be scrolled
+
+On a film with many subtitle tracks, the subtitle menu ran off the bottom of the screen and there was no
+way to scroll to the tracks below the edge, with the mouse wheel, by dragging or with the TV remote.
+
+- A menu is never taller than the window now. A long one scrolls inside itself, and the page behind it
+  stays still.
+- On a television the remote reaches the last entry and keeps it on screen.
+
+## 1.29.0 — what is coming, most anticipated first
+
+Out Now only looked back. I wanted to see what is coming as well: not every film due next year, but the
+ones people are waiting for. And asking Jarvis for "new horror films this month" or a link to IMDb
+needed data LENTA did not give it.
+
+- Out Now has a switch: **Out now | Coming soon**. Coming soon shows the films and series due in the
+  next year that are not on the server, the most anticipated first. TMDB has no "most anticipated"
+  list, so this uses its popularity, which for an unreleased film comes from people looking it up and
+  adding it to watchlists. Each title shows its place, e.g. "#3 most anticipated". Series count when
+  they premiere or start a new season.
+- Coming soon works like Out Now: the same tiles, preview, My list, Watched, editing and filters, plus
+  sorting by soonest.
+- Every title has its IMDb id, and the title page has an "On IMDb" button.
+- Jarvis can ask for Coming soon (most anticipated first, with each title's place), filter by one or
+  more genres, get genres and the IMDb id on every title, and show Coming soon on a TV.
+
+## 1.28.1 — a long pause ended the film
+
+If I paused a film for a while and then pressed play, it played what it had buffered and then stopped
+with "The stream stopped". After a minute and a half with nothing asked of it, the server stops the
+conversion to free the graphics card, and on resume the player went on asking the stopped conversion
+for more.
+
+- After a pause, the player checks the conversion is still there. If it is not, the stream is built
+  again from the moment it stood at, before the buffer runs out.
+- If a stream breaks for any other reason, it is rebuilt from where it was instead of stopping. Only a
+  stream that cannot be rebuilt still shows the message.
+- The server still frees the graphics card during a long pause.
+
+## 1.28.0 — Out Now tiles work like every other tile
+
+The Out Now tiles were pictures and nothing more: no preview when I pointed at one, no trailer, no way
+to fix a wrong name or poster, no My list, no Watched, and none of the filters a library has.
+
+- Pointing at an Out Now tile opens the same preview as any other title, with the trailer playing
+  behind it, My list, Watched and the ⌄ menu (More info, Mark as watched, Edit metadata, Refresh
+  Metadata, Fix match).
+- The pencil and ⋮ are on the tiles, and the metadata editor is the same one: every field, the poster,
+  background and logo, the trailer, all with locks. What I change stays through the daily refresh.
+- The title page has My list, Watched and the ⋮ menu too.
+- Out Now has a library's toolbar: genre, year, watch status (including "On My list"), sort (newest
+  released, most watched, title, year, rating) and the size slider, beside All / Movies / Series.
+- My list shows what I put on it from Out Now, marked "Not on the server yet", even after it drops off
+  the month.
+- When the film or series lands in a library, My list, Watched and my edits move onto it, and Out Now
+  stops listing it. Edits arrive locked, so a refresh keeps them.
+- A series now carries the year it started, as series do everywhere else in LENTA.
+
+## 1.27.1 — Jarvis can use Out Now
+
+Out Now was closed to Jarvis, so "what came out this week?" had no answer by voice, and Jarvis could not
+put the page on the TV.
+
+- Jarvis can read the Out Now list. With a key that has "Titles and details" ticked it gets the titles,
+  years and pictures, and each title's description, cast and runtime; any other key gets only how many,
+  which dates, and why each one is listed (new film, new series or a new season).
+- It can ask for just the last few days ("this week") and for films or series only.
+- It can open Out Now, or one title from it, on any of my devices, the same way it opens a library.
+- Nothing about the page itself changed.
+
+## 1.27.0 — Out Now: what has just come out that I do not have
+
+There was nowhere in LENTA to see what has just been released. "Recently added" and my own New Movies
+library only show what is already on the server, which is the opposite of what I wanted to know.
+
+- **Out Now** is a new entry in the menu, right after My list. It shows films and series that came out in
+  the last month and that are not on this server, newest first, with the same thumbnails as everything
+  else and All / Movies / Series at the top.
+- A film counts from its earliest release, cinema included. A series counts when it premieres and when a
+  new season starts. A series I already have appears only for a season I do not have yet.
+- Anything I own is left out, and a film disappears from Out Now the day it lands in a library.
+- The list comes from TMDB with my own key, once a day in the background, so the page never waits on
+  the internet. The month is taken most-watched first, so it is real releases rather than every short
+  with no poster. Languages I ticked off for the streaming rows are left out here too.
+- Opening a title shows its description, cast, runtime, the trailer and a link to its TMDB page.
+- It is on the phone (a chip at the top) and on every television build. An assistant key cannot read it.
+
+## 1.26.14 — the film stood paused on the living room TV
+
+Jarvis started a film on the living room TV right after LENTA's TV app had been restarted, and it stood
+paused. A second start did nothing, two play commands both answered "ok" while it stayed paused, and
+LENTA reported "playing" over a picture that was standing still. A film must never be paused unless I
+paused it.
+
+- A request to play now means playing. LENTA starts the film and checks that it is moving. If it is not,
+  LENTA rebuilds the stream where it stood and checks again. "Done" means the picture moves; if it
+  really cannot be made to move, the answer is "failed, stalled", never "ok".
+- Opening the film that is already on the screen, put back paused after a restart or paused meanwhile,
+  now plays it. It used to only open it out to full screen, and a second request did nothing at all.
+- A pause nobody asked for (the TV or browser doing it, or a start the TV ignored) is answered by starting
+  the film again. Pauses that I make, by button, remote or Jarvis, stay as they are, including the start
+  check, which used to restart a film I had paused in its first twenty seconds.
+- "Playing" is only reported while the position actually moves, and each device now says who paused the
+  film (me, Jarvis, the restart, or the device itself), so a paused film can always be explained.
+
+## 1.26.13 — "what did I watch lately?" had no answer
+
+I asked Jarvis which TV series I had watched recently, and it went to YouTube, because LENTA had no way
+to tell it.
+
+- LENTA now gives an assistant key the account's own watch history: the newest films and episodes,
+  how far in, finished or not, when, and on which device. Titles come only with a key that has the
+  titles scope, as everywhere else. It is plain data for Jarvis to show and speak in its own way;
+  LENTA is not embedded in anyone's page and still refuses to be.
+- Each device's name (Settings › Media pages) is now kept with what was watched on it. Anything
+  watched before this version shows no device.
+
+## 1.26.12 — the living room TV said "failed" but switched the audio
+
+I asked Jarvis to change the film to English. It did, but the television answered "failed", with no
+reason, so Jarvis told me it couldn't.
+
+- The 2017 Samsung set's browser does not return anything from starting a video, where every newer
+  browser returns a promise, and LENTA's player expected one. So right after a new audio track (or
+  quality) had started on that set, the player stumbled and reported a failure. It now handles that
+  set's browser the way it handles newer ones, so the switch reports done. The same stumble followed
+  about twenty other places that start playback on that set, and none of them can trip any more.
+- A command that fails now always says why: the film has no such track ("not_listed"), nothing is
+  playing there ("not_playing"), or something went wrong on that screen ("error").
+
+## 1.26.11 — „тенес и уиски" started Dirty Dancing
+
+I asked Jarvis for the song *Tennessee Whiskey* and LENTA started Dirty Dancing on the living room
+television. 1.26.10's sound matching compared what I said against every title a film has in every
+language, and accepted the sounds anywhere inside a longer name. Two short sounds were enough to hit
+something among dozens of foreign titles.
+
+- A name said in Bulgarian sounds now has to sound like a film's whole title, and only its own title
+  and original title count, not its translations. Everything 1.26.10 found by sound is still found.
+- "Terminator 2" no longer ties with *Class of 1999 II*: another film's translated title cannot compete
+  with a film's real one. Translations are used only when no film matches by its own title, so a
+  Bulgarian name like „Хищникът" still finds its film.
+
+## 1.26.10 — „Биг Бенг Теори" found nothing
+
+I say English titles the way they sound. „Пусни ми Биг Бенг Теори сезон 4 епизод 5" found nothing,
+while "The Big Bang Theory" found it at once, so Jarvis had to ask Claude to translate one name before
+LENTA could start the episode.
+
+- When the words are Cyrillic and nothing matches them as written, LENTA now compares how they sound:
+  „Биг Бенг Теори", „Брейкинг Бед", „Гейм ъф Тронс", „Годфадър", „Пълп Фикшън" and the like find their
+  titles, with the season and episode as before.
+- Names that sound alike („Хийт": Heat or Hit) are answered as a question with both, never a guess. The
+  answer says `by_sound: true` when the match was by sound, so Jarvis can ask before starting it.
+- Anything that matched before matches exactly as before — „Хищникът", „Терминатор", English names.
+
+## 1.26.9 — OpenSubtitles said "Invalid token" until LENTA was restarted
+
+On 16 Nov subtitles stopped downloading, and Settings › Subtitles › Test said "Invalid token". It was not
+the daily limit — 13 of the day's 20 downloads were still left. OpenSubtitles had dropped LENTA's sign-in
+long before it said it would, and LENTA kept the sign-in for 20 hours, so it went on offering the dead one
+on every request until the service was restarted.
+
+- When OpenSubtitles refuses the sign-in, LENTA forgets it, signs in again once and carries on. If signing
+  in again fails, the download goes ahead without the account, as it always has when signing in fails.
+- Test now signs in afresh each time it is pressed, so it shows the account as it is now, not as it was
+  when LENTA last signed in.
+- The daily limit, a refused API key and a wrong password are reported exactly as before.
+
+## 1.26.8 — "try other subtitles"
+
+The Bulgarian subtitles on an episode were out of step with the picture, and I asked Jarvis to try others.
+It could only switch the same ones on again. LENTA's own Search online… lists more, so it should be able
+to go through them, and say when there are none left.
+
+- `subtitles` takes `search: "next"`: the best result online that has not yet been downloaded for this
+  file — by anyone, including ones I picked by hand — is downloaded and switched on, and the answer says
+  which it was ("the 3rd of 5"). When every one has been tried it says so (`none_left`) and leaves the
+  last one on. Each one uses one of the day's OpenSubtitles downloads.
+- `search: "previous"` goes back to the subtitles downloaded before the ones that are on, and `choose: 2`
+  picks the second one downloaded — "the first one was better". Nothing is fetched for either.
+- Everything that worked before answers as it did.
+
+## 1.26.7 — "set Bulgarian subtitles" failed without saying why
+
+With 1.26.6 installed, asking Jarvis for Bulgarian subtitles on an episode ended in "failed" with no reason,
+twice. Two things could cause it, and both are fixed:
+
+- A language written another way ("BG", "bul") was not recognised by the player, though the server knew
+  it was Bulgarian. The server now writes the language the way the player does before sending it, for
+  subtitles and audio alike.
+- A track the server had, but the open page did not yet know about (downloaded elsewhere after the page
+  loaded the episode), made the online search answer "you already have it" and stop there. The player now
+  reads the list again and switches that track on.
+- An online search that fails now always says why.
+
+## 1.26.6 — "set Bulgarian subtitles" finds them online when the film has none
+
+I asked Jarvis for Bulgarian subtitles on an episode that only had English. LENTA's own player can fetch
+them (Subtitles › Search online… › Download), but Jarvis could only choose from the tracks already there,
+so it said the film had none.
+
+- The player command `subtitles` takes `search: "online"`. If the language is already on offer it is
+  simply chosen, as before. If not, the player searches and downloads it, exactly as Search online… does,
+  taking the best result first (an exact match for the file, then not machine-translated, then the most
+  downloaded), and switches it on.
+- The answer says what happened: done, with how many people had downloaded those subtitles and whether
+  they match the file exactly; or failed, with the reason — nothing found in that language, online
+  subtitles switched off, the day's OpenSubtitles download limit reached, the key refused, or the service
+  not answering.
+- Without `search`, `subtitles` behaves exactly as before.
+
+## 1.26.5 — a list Jarvis opens appears on whatever I am watching on
+
+1.26.4 let a library link narrow by years and by date added, but a list could only reach a screen where
+Jarvis opened a browser tab itself. Jarvis could start a film on the television or the phone, not show
+me a page there. LENTA does not tell devices apart: what it plays, shows or reaches, every device does.
+
+- The player command `open` now also takes `page`, a LENTA link (Home, a library with its sort, genre,
+  watch filter, years and days, a title, search, or the numbered pick list). It is shown on the device it
+  is sent to: a computer, a phone, or a television of any year.
+- A film playing there goes to the mini player and carries on, instead of being stopped by the list.
+- The link is checked before it is sent: only LENTA's own pages and the options each one reads, and
+  only a library or title the account can see. Anything else is refused with the reason.
+
+Opening a film, a channel or photos works exactly as before.
+
+## 1.26.4 — "show me the 1980s films" and "what was added this month"
+
+I asked Jarvis to open LENTA and show me the films from one decade, and then everything added in the last
+month. It had to say it could not: a library page could be sorted by year or by date added, but not cut
+down to a range of years or to the last few weeks, and Jarvis never sees titles, so the list has to be
+LENTA's own page.
+
+- A library link now takes `year_from`, `year_to` and `added_days`, alongside `sort`, `genre` and
+  `filter` — for example `#/library/1?year_from=1980&year_to=1989&sort=year` or
+  `#/library/1?added_days=30`. The heading says what the list is narrowed by ("1980–1989", "added in the
+  last 30 days") with a **Show all** link back. A value that makes no sense is ignored, not an error.
+- `/api/find` takes `added_days` too, so Jarvis can say how many titles came in this month before it
+  opens the page, or play one of them at random. A show counts from its newest episode, the same date
+  "Recently added" sorts by.
+- `/api/capabilities` lists which link parameters this LENTA reads, so Jarvis uses them only where they
+  exist.
+
+Every link and request that worked before shows exactly what it showed.
+
 ## 1.26.3 — "any film from the 1980s, not boxing or animation"
 
 I asked Jarvis for a film from the 1980s and got an animation; I said no animation and got Freddy vs.

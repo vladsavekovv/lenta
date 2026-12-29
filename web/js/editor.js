@@ -16,6 +16,15 @@ const TAG_FIELDS = ['genres', 'directors', 'writers', 'creators'];
 const ART_LABELS = { poster: 'Poster', backdrop: 'Background', logo: 'Logo', thumb: 'Thumbnail' };
 const SHORT = ['release_date', 'certification', 'rating', 'year', 'runtime', 'series_index'];
 
+/** Where the editor's endpoints live for a title. A library title is a number; an Out Now title
+ *  (1.28.0) is "movie-123" / "show-456" and has the same endpoints under /api/admin/outnow, so the
+ *  editor, Refresh Metadata and Fix match are one piece of code for both. */
+export function adminBase(id) {
+  const m = /^(movie|show)-(\d+)$/.exec(String(id));
+  return m ? `/api/admin/outnow/${m[1]}/${m[2]}` : `/api/admin/items/${id}`;
+}
+export const isOutnowId = (id) => /^(movie|show)-\d+$/.test(String(id));
+
 // ---- card tools ---------------------------------------------------------------------------
 export function initCardTools() {
   setCardTools(!!state.user?.is_admin);
@@ -34,8 +43,9 @@ function cardClick(e) {
   if (!edit && !more) return;
   e.preventDefault();
   e.stopPropagation();
-  if (edit) return openEditor(Number(edit.dataset.cardEdit));
-  const id = Number(more.dataset.cardMenu);
+  const num = (v) => (isOutnowId(v) ? v : Number(v));
+  if (edit) return openEditor(num(edit.dataset.cardEdit));
+  const id = num(more.dataset.cardMenu);
   popMenu(more, [{ label: 'Refresh Metadata', action: () => refreshMetadata(id) }]);
 }
 document.addEventListener('click', cardClick, true);
@@ -161,7 +171,7 @@ function streamArtDialog(tmdbId, kind) {
 export async function refreshMetadata(id) {
   toast('Refreshing metadata…');
   try {
-    const r = await api.post(`/api/admin/items/${id}/refresh-metadata`);
+    const r = await api.post(`${adminBase(id)}/refresh-metadata`);
     toast(`Metadata refreshed: ${r.title}`);
     refreshView();
   } catch (ex) { toast(ex.message, 'error'); }
@@ -170,7 +180,7 @@ export async function refreshMetadata(id) {
 // ---- the Edit dialog -------------------------------------------------------------------
 export async function openEditor(id, done = refreshView) {
   let d;
-  try { d = await api.get(`/api/admin/items/${id}/metadata`); } catch (ex) { return toast(ex.message, 'error'); }
+  try { d = await api.get(`${adminBase(id)}/metadata`); } catch (ex) { return toast(ex.message, 'error'); }
   const values = structuredClone(d.values);
   const locked = new Set(d.locked);
   const pendingArt = {};                     // type -> { ref } | { url } | { file, preview }
@@ -236,7 +246,7 @@ export async function openEditor(id, done = refreshView) {
       pendingArt[type] = { url, preview: url }; locked.add(type); artPane(type);
     });
     let choices = [], sources = [];
-    try { ({ choices, sources = [] } = await api.get(`/api/admin/items/${d.id}/artwork?type=${type}`)); } catch (ex) { toast(ex.message, 'error'); }
+    try { ({ choices, sources = [] } = await api.get(`${adminBase(d.id)}/artwork?type=${type}`)); } catch (ex) { toast(ex.message, 'error'); }
     if (tab !== type) return;
     const grid = pane.querySelector('#ed-grid');
     // what each artwork source found, or why it found nothing (Admin › Settings › Artwork sources)
@@ -274,8 +284,8 @@ export async function openEditor(id, done = refreshView) {
       const btn = e.currentTarget.querySelector('button');
       btn.disabled = true;
       try {
-        const c = await api.post(`/api/admin/items/${d.id}/trailer-link`, { url });
-        if (!trailerData) trailerData = await api.get(`/api/admin/items/${d.id}/trailers`);
+        const c = await api.post(`${adminBase(d.id)}/trailer-link`, { url });
+        if (!trailerData) trailerData = await api.get(`${adminBase(d.id)}/trailers`);
         trailerData.choices = [c, ...trailerData.choices.filter(x => x.key !== c.key)];
         const links = values.trailer_links || trailerData.choices.filter(x => x.source === 'link').map(x => ({ key: x.key, name: x.name }));
         values.trailer_links = [{ key: c.key, name: c.name }, ...links.filter(x => x.key !== c.key)];
@@ -288,7 +298,7 @@ export async function openEditor(id, done = refreshView) {
       finally { btn.disabled = false; }
     });
     if (!trailerData) {
-      try { trailerData = await api.get(`/api/admin/items/${d.id}/trailers`); } catch (ex) { toast(ex.message, 'error'); return; }
+      try { trailerData = await api.get(`${adminBase(d.id)}/trailers`); } catch (ex) { toast(ex.message, 'error'); return; }
     }
     if (tab !== 'trailers') return;
     const chosen = 'trailer' in values ? values.trailer : trailerData.current;
@@ -361,7 +371,7 @@ export async function openEditor(id, done = refreshView) {
     m.box.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === k));
     if (k === 'general') {
       mount(pane, html`<div class="ed-grid">${general.map(field)}</div>
-        ${d.kind === 'movie' || d.kind === 'show' ? html`<label class="check ed-home-trailer"><input type="checkbox" id="ed-home-trailer" ${homeTrailer ? raw('checked') : ''}>
+        ${(d.kind === 'movie' || d.kind === 'show') && !d.outnow ? html`<label class="check ed-home-trailer"><input type="checkbox" id="ed-home-trailer" ${homeTrailer ? raw('checked') : ''}>
           Show the trailer in the Home banner<span class="sub">Off: the banner shows this title's picture only.</span></label>` : ''}`);
       pane.querySelector('#ed-home-trailer')?.addEventListener('change', (e) => { homeTrailer = e.target.checked; });
     }
@@ -410,14 +420,14 @@ export async function openEditor(id, done = refreshView) {
     });
     e.target.disabled = true;
     try {
-      await api.put(`/api/admin/items/${d.id}/metadata`, { values: { ...values, ...(d.kind === 'movie' || d.kind === 'show' ? { home_trailer: homeTrailer } : {}) }, locked: [...locked] });
+      await api.put(`${adminBase(d.id)}/metadata`, { values: { ...values, ...(d.kind === 'movie' || d.kind === 'show' ? { home_trailer: homeTrailer } : {}) }, locked: [...locked] });
       for (const [type, p] of Object.entries(pendingArt)) {
         if (p.file) {
-          const res = await fetch(`/api/admin/items/${d.id}/artwork/upload?type=${type}`, {
+          const res = await fetch(`${adminBase(d.id)}/artwork/upload?type=${type}`, {
             method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': p.file.type || 'application/octet-stream' }, body: p.file });
           if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || 'Upload failed');
-        } else if (p.ref) await api.post(`/api/admin/items/${d.id}/artwork`, { type, ref: p.ref });
-        else if (p.url) await api.post(`/api/admin/items/${d.id}/artwork`, { type, url: p.url });
+        } else if (p.ref) await api.post(`${adminBase(d.id)}/artwork`, { type, ref: p.ref });
+        else if (p.url) await api.post(`${adminBase(d.id)}/artwork`, { type, url: p.url });
       }
       m.close();
       window.dispatchEvent(new CustomEvent('lenta:metadata-changed', { detail: { id: d.id } }));
