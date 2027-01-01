@@ -4,21 +4,24 @@
 
 <p align="center">
   <b>Your own streaming service at home.</b><br>
-  A free, self-hosted media server and web player for your movies, TV shows, live TV, music, audiobooks and photos.
+  A free, self-hosted media server for your movies, TV shows, live TV, music, audiobooks and photos,<br>
+  with a web player and apps for Android TVs, phones and tablets.<br>
   Created with the idea to give us more power, flexibility and privacy than Plex and Jellyfin.
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-1.40.1-8a5cf6">
+  <img alt="Version" src="https://img.shields.io/badge/version-1.41.0-8a5cf6">
   <a href="docs/DOCKER.md"><img alt="Docker image" src="https://img.shields.io/badge/Docker-ghcr.io%2Fvladsavekovv%2Flenta-2496ED?logo=docker&logoColor=white"></a>
   <img alt="Ubuntu" src="https://img.shields.io/badge/Ubuntu-24.04%20%7C%2026.04-E95420?logo=ubuntu&logoColor=white">
   <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white">
-  <img alt="Android" src="https://img.shields.io/badge/Android-8%2B-3DDC84?logo=android&logoColor=white">
+  <a href="#-the-android-apps"><img alt="Android TV" src="https://img.shields.io/badge/Android%20TV-7%2B%20%C2%B7%20in%20testing-3DDC84?logo=android&logoColor=white"></a>
+  <a href="#-the-android-apps"><img alt="Android phones and tablets" src="https://img.shields.io/badge/Android%20phone%20%26%20tablet-8%2B-3DDC84?logo=android&logoColor=white"></a>
   <img alt="License: Unlicense (public domain)" src="https://img.shields.io/badge/license-Unlicense%20%C2%B7%20public%20domain-2ea44f">
 </p>
 
 <p align="center">
   <a href="#-quick-start"><b>Quick start</b></a> ·
+  <a href="#-the-android-apps"><b>Android TV, phone and tablet</b></a> ·
   <a href="docs/DOCKER.md"><b>Docker</b></a> ·
   <a href="docs/INSTALL.md"><b>Install guide</b></a> ·
   <a href="docs/USER-GUIDE.md"><b>User guide</b></a> ·
@@ -26,9 +29,9 @@
   <a href="docs/INSTALL.md#faq"><b>FAQ</b></a>
 </p>
 
-<p align="center"><img src="docs/images/every-screen.jpg" alt="LENTA on a television, a computer and two phones" width="100%"></p>
+<p align="center"><img src="docs/images/every-screen.jpg" alt="LENTA on an Android television and two phones" width="100%"></p>
 
-<p align="center"><sub>One server in your home. The same library on the television, the computer, the tablet and the phone.</sub></p>
+<p align="center"><sub>One server in your home. The same library on the television, the phone, the tablet and the computer.<br>Real screenshots, from a living-room television and a phone in everyday use.</sub></p>
 
 ---
 I wanted a media organizer which gives me more than what Plex and Jellyfin do. This project is and probably is going to be forever work-in-progress.
@@ -46,6 +49,45 @@ No accounts, no subscriptions, no cloud, no tracking. Your media stays on your d
 HTTP and HTTPS run side by side out of the box, with LENTA's own certificate or yours ([HTTPS guide](docs/INSTALL.md#https)).
 
 https://github.com/user-attachments/assets/ecd20a9b-4fea-4781-9b54-c5688e15229c
+
+## 📺 The Android apps
+
+<p align="center"><img src="docs/images/android-tv.jpg" alt="A film's page in the LENTA app on an Android television" width="100%"></p>
+
+**A new, fully native LENTA app, made for the television first.** One app for **Android TVs, phones and tablets**: written in Kotlin
+with Jetpack Compose and the Media3 player. Nothing in it is a web page. It opens in about a second, moves with the remote without a
+jerk, and plays films and channels with the television's own decoder.
+
+<table>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/images/android-tv-library.jpg" alt="A library on an Android television"><br><b>Your library, wide.</b> Artwork made for a big screen, sorting and filters, and Back always returns to the film you came from.</td>
+    <td width="50%" valign="top"><img src="docs/images/android-tv-channel.jpg" alt="A live channel playing on an Android television"><br><b>Live TV with the remote.</b> ▲ ▼ change the channel, ◀ ▶ go back and forward, OK pauses. On channels that keep their past, start the programme again.</td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/images/android-tv-themed.jpg" alt="A themed section on an Android television"><br><b>Home with a theme.</b> The same banner, rows and themed sections you arranged in the browser.</td>
+    <td width="50%" valign="top"><img src="docs/images/android-tv-outnow.jpg" alt="Out Now on an Android television"><br><b>Out Now and Coming soon.</b> What has just come out that you do not have. Put it on My list from the sofa.</td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/images/android-tv-home.jpg" alt="Home on an Android television"><br><b>Go on where you stopped.</b> Continue watching, My list and your channels, in step with every other screen.</td>
+    <td width="50%" valign="top"><img src="docs/images/android-tv-live.jpg" alt="The channels on an Android television"><br><b>All your channels.</b> With logos, what is on now, and a guide.</td>
+  </tr>
+</table>
+
+<p align="center"><img src="docs/images/phones.jpg" alt="Four screens of LENTA on an Android phone" width="100%"></p>
+<p align="center"><sub>LENTA on an Android phone.</sub></p>
+
+| | **LENTA for Android** | **The new native app** |
+|---|---|---|
+| **For** | Phones and tablets | Android TVs, phones and tablets |
+| **State** | ✅ Stable, for every day | 🧪 In testing. Not in the downloads yet |
+| **Android** | 8 or newer | 7 or newer |
+| **Movies, TV shows, Live TV, guide** | ✅ | ✅ |
+| **Search, My list, themed Home, Out Now** | ✅ | ✅ |
+| **Quality, soundtrack, subtitles, speed, Skip intro** | ✅ | ✅ |
+| **Music, audiobooks, photos, Activity** | ✅ | On the way |
+| **Get it** | In LENTA: *Settings › LENTA app › Download the Android app (APK)* ([how](docs/USER-GUIDE.md#android-app-apk)) | Follow this page |
+
+On a **Samsung TV** there is a [separate app](docs/SAMSUNG-TV.md), still work in progress. On everything else, open LENTA in the browser.
 
 ## 🚀 Quick start
 
@@ -87,7 +129,7 @@ permissions, NAS shares, graphics cards, phones, remote access, updates, backups
 
 ## 🆕 What's new
 
-The big things since 1.9, up to **1.40**. Every version is in the [changelog](CHANGELOG.md).
+The big things since 1.9, up to **1.41**. Every version is in the [changelog](CHANGELOG.md).
 
 ### 📺 Live TV you can go back in
 
@@ -151,7 +193,8 @@ your database and goes nowhere.
 
 ### 📱 On the phone
 
-<p align="center"><img src="docs/images/phones.jpg" alt="Four phone screens" width="100%"></p>
+**Edge to edge.** In the Android app the picture on Home now runs up behind the clock, and the menu floats over the page. Turn the phone
+and the film fills the screen; press Home and it goes on in a small window. ([All about the apps](#-the-android-apps))
 
 ### 🖥️ On the television
 
@@ -261,9 +304,11 @@ Everything since 1.2 has gone into two things: **live television**, and **watchi
 **Streaming that just works**
 - ⚡ Direct play when the device can, light repackaging when it nearly can, full conversion when it must
 - 🚀 Hardware conversion on NVIDIA (NVENC), Intel Quick Sync and AMD/Intel VA-API, with HDR tone mapping
-- 📱 Phone and tablet layouts, an installable web app, a small **Android app (APK)** — full-screen video sideways,
-  picture-in-picture when you press Home, music and audiobooks with the screen off — and a **Samsung TV app**
+- 📱 An **Android app for phones and tablets** (APK): full-screen video sideways, picture-in-picture when you press Home,
+  music and audiobooks with the screen off
+- 📺 A **new native app for Android TVs, phones and tablets**, [in testing](#-the-android-apps), and a **Samsung TV app**
   with remote-control navigation
+- 🌐 Phone and tablet layouts in the browser, and an installable web app
 - 🔐 HTTP and HTTPS side by side, switched and set up from the web page: LENTA's own certificate (renewed by itself)
   or yours (upload PEM/PFX, or point at Let's Encrypt files on the server)
 - 👨‍👩‍👧 Several users, each with their own watch history, *My list* and library access, and **Activity**: what was watched, where and how well
@@ -332,9 +377,9 @@ Everything since 1.2 has gone into two things: **live television**, and **watchi
 
 </details>
 
-<sub>Film posters, artwork, channel logos and stills in these screenshots belong to their respective owners and are shown only
-to illustrate how LENTA displays your own library. They are not part of LENTA and not covered by its license. The pictures of
-the television, the phones, the editor and Activity show a library invented for them.</sub>
+<sub>Film posters, artwork, portraits, channel logos and stills in these screenshots belong to their respective owners and are shown only
+to illustrate how LENTA displays your own library. They are not part of LENTA and not covered by its license. Many of the pictures
+show a library invented for them, with films that do not exist.</sub>
 
 ## 📚 Documentation
 
@@ -349,17 +394,22 @@ the television, the phones, the editor and Activity show a library invented for 
 
 ## 🧩 How it fits together
 
-```
- [ Your files ] ──► ( LENTA Media Server ) ◄── home network / VPN ──► [ LENTA in a browser ]
-   local disks        Python · SQLite · FFmpeg                          computer · phone · tablet · TV
-   NAS shares         port 8484                                         or the LENTA Android app
+```mermaid
+flowchart LR
+    F["📂 Your files<br>local disks · NAS"] --> S
+    C["📡 Your channels<br>USB tuner · internet provider"] --> S
+    S(["<b>LENTA server</b><br>Python · SQLite · FFmpeg<br>port 8484"])
+    S -->|home network or VPN| T["📺 Android TV"]
+    S --> P["📱 Phone and tablet"]
+    S --> W["💻 Any browser"]
+    S --> G["📺 Samsung TV"]
 ```
 
 - **Server** (`server/`): Python (FastAPI) with an SQLite database. Scans folders, fetches metadata,
   decides how each file is played and runs FFmpeg when it has to convert.
 - **Web client** (`web/`): plain HTML, CSS and JavaScript, nothing to build. Fonts and the video library
   are bundled, so it works without internet.
-- **Android app** (`android/`): a small full-screen app that opens your LENTA server. Built without the Android
+- **Android app for phones and tablets** (`android/`): a small full-screen app that opens your LENTA server. Built without the Android
   SDK — the Dalvik code, the manifest and the signature are written by Python scripts in that folder.
 
 ## ❓ Questions

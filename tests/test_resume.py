@@ -137,9 +137,14 @@ try:
     begins = float(subprocess.run([FP, "-v", "error", "-show_entries", "format=start_time", "-of", "csv=p=0", f], capture_output=True, text=True).stdout or 0)
     keys = [k - begins for k in keys]                       # the film's own time, which is what the server counts in
     clean = getattr(A, "_starts_cleanly", None)
-    verdict = [(k, clean(f, k)) for k in keys[1:60]] if clean else []
+    verdict, slowest = [], 0.0
+    for k in keys[1:60] if clean else []:
+        t0 = time.time()
+        verdict.append((k, clean(f, k)))
+        slowest = max(slowest, time.time() - t0)
     no = [k for k, good in verdict if not good]
     check("the test film has such keyframes, and good ones", no and len(no) < len(verdict), (len(no), len(verdict)))
+    check("each answer comes at once, a no as well", verdict and slowest < 2, f"{slowest:.1f} s")
     if no:
         info, *_ = start("often.mkv", no[0] + .1)
         check("such a start is converted", info["mode"] == "transcode", info["mode"])

@@ -27,7 +27,7 @@ SUPER = {
     "Landroid/view/ViewGroup$MarginLayoutParams;": "Landroid/view/ViewGroup$LayoutParams;",
 }
 INTERFACES = {
-    "Lapp/lenta/MainActivity;": {"Landroid/webkit/DownloadListener;"},
+    "Lapp/lenta/MainActivity;": {"Landroid/webkit/DownloadListener;", "Landroid/view/View$OnApplyWindowInsetsListener;"},
     "Lapp/lenta/Ui;": {"Ljava/lang/Runnable;"},
     "Ljava/lang/String;": {"Ljava/lang/CharSequence;"},
 }

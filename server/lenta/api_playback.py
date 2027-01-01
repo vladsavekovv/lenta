@@ -144,7 +144,9 @@ def _starts_cleanly(path: str, key: float) -> bool:
     if key <= 0 or transcode.no_index(path):
         return True                                 # there FFmpeg comes in somewhere before the keyframe: it always objects
     try:
-        out = subprocess.run([FFMPEG, "-v", "error", "-nostdin", "-err_detect", "explode",
+        # -xerror: stop at the first objection. Without it FFmpeg 8.1 repeats the same one without end, the time below ran
+        # out, and every place nobody can begin at passed for a good one (1.38.5 to 1.40.1).
+        out = subprocess.run([FFMPEG, "-v", "error", "-xerror", "-nostdin", "-err_detect", "explode",
                               "-ss", f"{transcode.seek_to(path, key):.6f}", "-i", path, "-map", "0:v:0", "-an", "-sn",
                               "-frames:v", str(CHECK_FRAMES), "-f", "null", "-"], capture_output=True, timeout=4)
     except (subprocess.SubprocessError, OSError):

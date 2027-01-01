@@ -7,7 +7,9 @@ What the app does (it is a full-screen window onto your LENTA server):
                 shows the "can't reach the server" page when the server doesn't answer.
   Chrome        full-screen video (landscape), no grey default video picture, and the file picker.
   Bridge        window.LentaApp for pages: setServer (only from the app's own setup page), server(),
-                changeServer(), keepScreenOn(on), audioPlaying(on), setColors(argb), fullscreen(on), version().
+                changeServer(), keepScreenOn(on), audioPlaying(on), setColors(argb), fullscreen(on), version(),
+                clearTop(on): the page draws behind the status bar. The app then tells the page how high the bar is, in the
+                CSS variable --app-bar. Only a page that asks gets this, and every new page has to ask again.
   Ui            runs Bridge requests on the main thread.
 
 HTTPS: LENTA's own certificate (issued by "LENTA local CA") is accepted for the saved server's address (and on
@@ -23,7 +25,7 @@ that is not a number — is ignored rather than guessed at. Not BROWSABLE: a web
 """
 from dexwriter import ACC_PUBLIC, ACC_VOLATILE, ClassDef, Field, Method
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 LINK_SCHEME = "lenta"              # the manifest's intent filter and link() must agree; build_apk.py reads this
 INTENT = "Landroid/content/Intent;"
 PKG = "app.lenta"
@@ -55,6 +57,9 @@ F_WEB, F_CUSTOM, F_CB, F_FILE, F_HOST, F_SETUP = (f"{MA}->web:{WV}", f"{MA}->cus
 F_WL = f"{MA}->wl:{WL}"
 LP = "Landroid/view/WindowManager$LayoutParams;"
 F_VIDEO, F_PIP, F_FULL = f"{MA}->videoOn:Z", f"{MA}->wasPip:Z", f"{MA}->full:Z"
+F_CLEAR, F_TINT = f"{MA}->clear:Z", f"{MA}->tint:I"
+INS = "Landroid/view/WindowInsets;"
+INSL = "Landroid/view/View$OnApplyWindowInsetsListener;"
 PIPB = "Landroid/app/PictureInPictureParams$Builder;"
 UI_INIT = f"{UI}-><init>({MA}IZI)V"
 
@@ -78,10 +83,11 @@ def ctor_with_activity(cls, super_):
 
 
 def classes() -> list[ClassDef]:
-    main = ClassDef(MA, ACT, interfaces=["Landroid/webkit/DownloadListener;"], fields=[
+    main = ClassDef(MA, ACT, interfaces=["Landroid/webkit/DownloadListener;", INSL], fields=[
         Field("web", WV), Field("custom", "Landroid/view/View;"), Field("customCb", CVC), Field("fileCb", VCB),
         Field("host", STR), Field("onSetup", "Z", ACC_PUBLIC | ACC_VOLATILE), Field("wl", WL),
-        Field("videoOn", "Z"), Field("wasPip", "Z"), Field("full", "Z")], methods=[
+        Field("videoOn", "Z"), Field("wasPip", "Z"), Field("full", "Z"),
+        Field("clear", "Z"), Field("tint", "I")], methods=[
         Method("<init>", "()V", regs=1, code=[
             ("invoke-direct", ["v0"], f"{ACT}-><init>()V"), ("return-void",)]),
 
@@ -91,6 +97,7 @@ def classes() -> list[ClassDef]:
             ("invoke-virtual", ["v6"], f"{ACT}->getWindow()Landroid/view/Window;"),
             ("move-result-object", "v0"),
             ("const", "v1", BG),
+            ("iput", "v1", "v6", F_TINT),
             ("invoke-virtual", ["v0", "v1"], "Landroid/view/Window;->setStatusBarColor(I)V"),
             ("invoke-virtual", ["v0", "v1"], "Landroid/view/Window;->setNavigationBarColor(I)V"),
             # The window is painted before the WebView has anything to show, and the theme LENTA uses
@@ -154,6 +161,10 @@ def classes() -> list[ClassDef]:
             ("const-string", "v4", "LentaApp"),
             ("invoke-virtual", ["v0", "v2", "v4"], f"{WV}->addJavascriptInterface({OBJ}{STR})V"),
             ("invoke-virtual", ["v6", "v0"], f"{ACT}->setContentView(Landroid/view/View;)V"),
+            ("const", "v2", 0x01020002),              # android.R.id.content, the box the WebView sits in
+            ("invoke-virtual", ["v6", "v2"], f"{ACT}->findViewById(I)Landroid/view/View;"),
+            ("move-result-object", "v2"),
+            ("invoke-virtual", ["v2", "v6"], f"Landroid/view/View;->setOnApplyWindowInsetsListener({INSL})V"),
             # started by a "play this" link: that title; otherwise the server (or the setup page)
             ("invoke-virtual", ["v6"], f"{ACT}->getIntent(){INTENT}"),
             ("move-result-object", "v0"),
@@ -309,14 +320,83 @@ def classes() -> list[ClassDef]:
             ("return-void",)]),
 
         # colors: the status and navigation bars take the colour of the theme in use
+        # (a page that draws behind the status bar keeps it see-through: bars() knows)
         Method("colors", "(I)V", regs=4, code=[
+            ("iput", "v3", "v2", F_TINT),
             ("invoke-virtual", ["v2"], f"{ACT}->getWindow()Landroid/view/Window;"),
             ("move-result-object", "v0"),
-            ("invoke-virtual", ["v0", "v3"], "Landroid/view/Window;->setStatusBarColor(I)V"),
             ("invoke-virtual", ["v0", "v3"], "Landroid/view/Window;->setNavigationBarColor(I)V"),
+            ("iget-boolean", "v1", "v2", F_CLEAR),
+            ("if-nez", "v1", "clear"),
+            ("invoke-virtual", ["v0", "v3"], "Landroid/view/Window;->setStatusBarColor(I)V"),
+            L("clear"),
             ("iget-object", "v1", "v2", F_WEB),
             ("invoke-virtual", ["v1", "v3"], f"{WV}->setBackgroundColor(I)V"),
             ("return-void",)]),
+
+        # setClear: the page wants to draw behind the status bar (or not any more). While a film has the
+        # whole screen there is no bar; applyFull comes back here when it ends.
+        Method("setClear", "(Z)V", regs=3, code=[
+            ("iput-boolean", "v2", "v1", F_CLEAR),
+            ("iget-boolean", "v0", "v1", F_FULL),
+            ("if-nez", "v0", "end"),
+            ("invoke-virtual", ["v1"], f"{MA}->bars()V"),
+            L("end"),
+            ("return-void",)]),
+        # bars: how the status bar stands when nothing is full screen: see-through with the page behind it,
+        # or in the theme's colour above the page
+        Method("bars", "()V", regs=5, code=[
+            ("invoke-virtual", ["v4"], f"{ACT}->getWindow()Landroid/view/Window;"),
+            ("move-result-object", "v0"),
+            ("invoke-virtual", ["v0"], "Landroid/view/Window;->getDecorView()Landroid/view/View;"),
+            ("move-result-object", "v1"),
+            ("iget", "v2", "v4", F_TINT),
+            ("const/4", "v3", 0),
+            ("iget-boolean", "v4", "v4", F_CLEAR),
+            ("if-eqz", "v4", "set"),
+            ("const/4", "v2", 0),                     # transparent
+            ("const/16", "v3", 0x500),                # LAYOUT_STABLE | LAYOUT_FULLSCREEN: behind the status bar only
+            L("set"),
+            ("invoke-virtual", ["v0", "v2"], "Landroid/view/Window;->setStatusBarColor(I)V"),
+            ("invoke-virtual", ["v1", "v3"], "Landroid/view/View;->setSystemUiVisibility(I)V"),
+            ("invoke-virtual", ["v1"], "Landroid/view/View;->requestApplyInsets()V"),
+            ("return-void",)]),
+        # Android says how much room the bars and the keyboard take. Behind a see-through status bar the page is
+        # told the bar's height and keeps clear of it itself; the sides and the bottom (the keyboard!) are kept
+        # free here, because Android stops doing that for a window that reaches behind a bar.
+        # In every other case: hands off, as before.
+        Method("onApplyWindowInsets", f"(Landroid/view/View;{INS}){INS}", regs=9, code=[
+            ("const/4", "v0", 0),
+            ("iget-boolean", "v1", "v6", F_FULL),
+            ("if-nez", "v1", "hands_off"),
+            ("iget-boolean", "v1", "v6", F_CLEAR),
+            ("if-eqz", "v1", "hands_off"),
+            ("invoke-virtual", ["v8"], f"{INS}->getSystemWindowInsetTop()I"),
+            ("move-result", "v1"),
+            ("invoke-static", ["v1"], f"{STR}->valueOf(I){STR}"),
+            ("move-result-object", "v1"),
+            ("const-string", "v2", "document.documentElement.style.setProperty('--app-bar',"),
+            ("invoke-virtual", ["v2", "v1"], f"{STR}->concat({STR}){STR}"),
+            ("move-result-object", "v1"),
+            ("const-string", "v2", "/devicePixelRatio+'px')"),
+            ("invoke-virtual", ["v1", "v2"], f"{STR}->concat({STR}){STR}"),
+            ("move-result-object", "v1"),
+            ("iget-object", "v2", "v6", F_WEB),
+            ("const/4", "v3", 0),
+            ("invoke-virtual", ["v2", "v1", "v3"], f"{WV}->evaluateJavascript({STR}{VCB})V"),
+            ("invoke-virtual", ["v8"], f"{INS}->getSystemWindowInsetLeft()I"),
+            ("move-result", "v1"),
+            ("invoke-virtual", ["v8"], f"{INS}->getSystemWindowInsetRight()I"),
+            ("move-result", "v2"),
+            ("invoke-virtual", ["v8"], f"{INS}->getSystemWindowInsetBottom()I"),
+            ("move-result", "v4"),
+            ("invoke-virtual", ["v7", "v1", "v0", "v2", "v4"], "Landroid/view/View;->setPadding(IIII)V"),
+            ("invoke-virtual", ["v8"], f"{INS}->consumeSystemWindowInsets(){INS}"),
+            ("move-result-object", "v1"),
+            ("return-object", "v1"),
+            L("hands_off"),
+            ("invoke-virtual", ["v7", "v0", "v0", "v0", "v0"], "Landroid/view/View;->setPadding(IIII)V"),
+            ("return-object", "v8")]),
 
         # Home (or another app) while a video plays: it goes on in a small window (picture-in-picture)
         Method("onUserLeaveHint", "()V", regs=5, code=[
@@ -418,8 +498,7 @@ def classes() -> list[ClassDef]:
             L("done"),
             ("return-void",),
             L("off"),
-            ("const/4", "v0", 0),
-            ("invoke-virtual", ["v2", "v0"], "Landroid/view/View;->setSystemUiVisibility(I)V"),
+            ("invoke-virtual", ["v4"], f"{MA}->bars()V"),
             ("const/4", "v0", -1),                    # SCREEN_ORIENTATION_UNSPECIFIED
             ("invoke-virtual", ["v4", "v0"], f"{ACT}->setRequestedOrientation(I)V"),
             ("sget", "v0", "Landroid/os/Build$VERSION;->SDK_INT:I"),
@@ -662,6 +741,8 @@ def classes() -> list[ClassDef]:
             ("move-result", "v0"),
             ("iget-object", "v1", "v2", f"{CL}->a:{MA}"),
             ("iput-boolean", "v0", "v1", F_SETUP),
+            ("const/4", "v0", 0),                     # a new page: it has to ask for the room behind the status bar itself
+            ("invoke-virtual", ["v1", "v0"], f"{MA}->setClear(Z)V"),
             ("return-void",)]),
         # HTTPS: LENTA's own certificate ("LENTA local CA") is fine for the saved server (and while connecting on
         # the setup page); any other certificate problem is refused and explained on the setup page
@@ -856,6 +937,7 @@ def classes() -> list[ClassDef]:
         Method("audioPlaying", "(Z)V", regs=6, annotations=[JSI], code=ui_call(3, flag="v5")),
         Method("setColors", "(I)V", regs=6, annotations=[JSI], code=ui_call(4, num="v5")),
         Method("fullscreen", "(Z)V", regs=6, annotations=[JSI], code=ui_call(5, flag="v5")),
+        Method("clearTop", "(Z)V", regs=6, annotations=[JSI], code=ui_call(6, flag="v5")),
         Method("version", f"(){STR}", regs=2, annotations=[JSI], code=[
             ("const-string", "v0", VERSION), ("return-object", "v0")]),
     ])
@@ -899,6 +981,12 @@ def classes() -> list[ClassDef]:
             ("invoke-virtual", ["v0", "v1"], f"{MA}->setFull(Z)V"),
             ("return-void",),
             L("not5"),
+            ("const/4", "v2", 6),
+            ("if-ne", "v1", "v2", "not6"),
+            ("iget-boolean", "v1", "v3", f"{UI}->flag:Z"),
+            ("invoke-virtual", ["v0", "v1"], f"{MA}->setClear(Z)V"),
+            ("return-void",),
+            L("not6"),
             ("iget", "v1", "v3", f"{UI}->n:I"),
             ("invoke-virtual", ["v0", "v1"], f"{MA}->colors(I)V"),
             ("return-void",)]),

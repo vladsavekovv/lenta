@@ -78,6 +78,15 @@ with db.db() as c:
     c.execute("INSERT INTO files (item_id, library_id, path, size, mtime, duration, added_at) VALUES (?,3,'/shelf/e1.mkv',1,1,1300,?)", (e, now))
 '''
 
+# As "python -m lenta", but blind to a TV tuner in the machine the test runs on. A real one became source number 1 before the
+# test could put its own there (1.40.2), and a test has no business with it.
+START = """
+import runpy
+from lenta import dvb
+dvb.DVB_ROOT = "/nonexistent/dvb"
+runpy.run_module("lenta", run_name="__main__", alter_sys=True)
+"""
+
 
 class Server:
     def __init__(self):
@@ -91,7 +100,7 @@ class Server:
         films.write_text(json.dumps(FILMS))
         subprocess.run([sys.executable, "-c", SEED, str(films)], env=self.env, check=True)
         self.log = open(Path(DATA) / "log", "w")
-        self.proc = subprocess.Popen([sys.executable, "-m", "lenta"], env=self.env, stdout=self.log, stderr=self.log)
+        self.proc = subprocess.Popen([sys.executable, "-c", START], env=self.env, stdout=self.log, stderr=self.log)
         for _ in range(120):
             try:
                 urllib.request.urlopen(self.base + "/api/server", timeout=2)

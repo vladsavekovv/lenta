@@ -70,9 +70,15 @@ onPageScroll(() => {
   if (Math.abs(y - lastY) > 6) { root.classList.toggle('mh-tuck', y > lastY && y > 90); lastY = y; }
 });
 
-// The Android app: its status and navigation bars take the theme's background colour.
+// The Android app: its status and navigation bars take the theme's background colour. With the phone look the
+// page goes on behind the status bar instead, like Netflix's own app (app 1.3.0; an older one keeps its coloured bar).
 function appBarColors(css) {
   const app = window.LentaApp;
+  if (typeof app?.clearTop === 'function') {
+    const clear = nfx();
+    document.documentElement.classList.toggle('app-clear', clear);
+    try { app.clearTop(clear); } catch { /* nothing to do */ }
+  }
   if (!app || typeof app.setColors !== 'function') return;          // the browser, or an older app
   const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(css.trim());
   let hex = m ? m[1] : null;

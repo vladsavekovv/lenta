@@ -289,6 +289,9 @@ async def main():
         ids["Picky HD"] = {c["name"]: c["id"] for c in A("GET", "/api/livetv/channels")["channels"]}["Picky HD"]
         await go(pc, f"play/live/{ids['Picky HD']}", "#pv")
         check("the computer says so, LENTA converts it, and it plays, with nothing pressed", await moving(pc, 45), (await pc.inner_text("body"))[-300:])
+        # The picture as it comes can move for two seconds before the browser refuses it: the check is for what comes after that.
+        await until(lambda: (A("GET", "/api/admin/livetv/live")["feeds"] or [{}])[0].get("mode") == "transcode", 20)
+        check("and it plays on after that", await moving(pc, 20))
         feed = A("GET", "/api/admin/livetv/live")["feeds"][0]
         check("it is converted, once", feed["name"] == "Picky HD" and feed["mode"] == "transcode", feed)
         await go(pc, "guide", "body")
@@ -317,8 +320,10 @@ async def main():
         check(f"the provider was spoken to {len(pr.met)} times, always by one player under one name", len(who) == 1 and all(w.startswith("Lavf/") for w in who), who)
         heads = {k for m in pr.met for k in m} - {"path"}
         check("which said nothing but what it wanted", heads <= {"user-agent", "accept", "accept-encoding", "range", "connection", "host", "icy-metadata"}, heads)
-        everything = json.dumps(pr.met)
-        check("no LENTA, no address of ours, no name of a device", not re.search(r"lenta|127\.0\.0\.1|192\.168|mozilla|chrome|tizen|cookie|referer", everything, re.I), re.findall(r"lenta|mozilla|referer", everything, re.I)[:3])
+        # A request must name the host it goes to. Here that is this very machine, whose address may look like ours (192.168…):
+        # only that one value is left out, and only where it is exactly the provider's own. Anywhere else it is still a leak.
+        everything = json.dumps([{k: v for k, v in m.items() if not (k == "host" and v == pr.base.split("//")[1])} for m in pr.met])
+        check("no LENTA, no address of ours, no name of a device", not re.search(r"lenta|127\.0\.0\.1|192\.168|mozilla|chrome|tizen|cookie|referer", everything, re.I), re.findall(r"lenta|127\.0\.0\.1|192\.168|mozilla|chrome|tizen|cookie|referer", everything, re.I)[:3])
         logs = json.dumps([A("GET", "/api/admin/livetv/live"), A("GET", "/api/admin/livetv/live-failures"), A("GET", "/api/admin/livetv")]
                           + [A("GET", f"/api/admin/livetv/live/{x['id']}/log") for x in A("GET", "/api/admin/livetv/live")["feeds"]])
         check("and no address in the logs of a channel", not re.search(r"AA:0\d|/play/K", logs), re.findall(r".{40}(?:AA:0\d|/play/K).{20}", logs)[:2])

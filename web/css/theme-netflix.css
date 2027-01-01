@@ -497,7 +497,7 @@ html.nfx .rail { position: static !important; background: none !important; borde
 html.nfx .rail > .mhead { display: none !important; }
 html.nfx body.mh-on .rail > .mhead { display: block !important; }
 .mhead { display: none; }
-html.nfx .mhead { position: fixed; top: 0; left: 0; right: 0; z-index: 60; padding-top: env(safe-area-inset-top);
+html.nfx .mhead { position: fixed; top: 0; left: 0; right: 0; z-index: 60; padding-top: var(--safe-top);
   background: transparent; transition: background .25s ease; }
 html.nfx.mh-solid .mhead { background: #000; }
 html.nfx .mh-top { display: flex; align-items: center; gap: 8px; height: 62px; padding: 0 8px 0 16px; }
@@ -515,7 +515,7 @@ html.nfx .mh-chip { flex: none; display: inline-flex; align-items: center; heigh
   white-space: nowrap; -webkit-tap-highlight-color: transparent; }
 html.nfx .mh-chip.on { background: rgb(255 255 255 / .22); border-color: rgb(255 255 255 / .7); }
 /* the page starts under the header */
-html.nfx body.mh-on .view { padding-top: calc(env(safe-area-inset-top) + 118px); }
+html.nfx body.mh-on .view { padding-top: calc(var(--safe-top) + 118px); }
 html.nfx body.mh-on .page { padding-top: 6px; }
 html.nfx body.mh-on .page-head .page-title { display: none; }          /* the header shows the name already */
 

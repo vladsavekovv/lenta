@@ -84,12 +84,15 @@ def _fresh_look() -> bool:
 
 
 def _look() -> None:
-    """One look from inside: is the file there, and does the database answer?"""
+    """One look from inside: is the file there, does its disk answer, and does the database?
+
+    Never open() the database here or anywhere else in LENTA, not even to read: closing it gives up every lock this
+    process holds on the file, SQLite's too. The next program that looks into the database then takes itself for the
+    only one and removes the file our changes are still being written to (1.38.5 to 1.40.1)."""
     from .db import _drop_connections, db
     try:
-        with open(DB_PATH, "rb") as fh:
-            os.fstat(fh.fileno())
-            fh.read(16)
+        os.stat(DB_PATH)
+        os.statvfs(DATA_DIR)                        # a share may answer the line above from memory, this one it cannot
         with db() as con:
             con.execute("SELECT value FROM settings LIMIT 1").fetchone()
     except FileNotFoundError as exc:                # the share is not mounted: the folder itself is gone

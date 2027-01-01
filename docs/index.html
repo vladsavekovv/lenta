@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>LENTA</title>
+<meta name="description" content="Your own streaming service at home. A free, self-hosted media server for movies, TV shows, live TV, music, audiobooks and photos, with apps for Android TV, phone and tablet.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#07080d">
+<meta property="og:title" content="LENTA: your own streaming service at home">
+<meta property="og:description" content="Free, self-hosted, and yours. For the television, the phone, the tablet and the computer.">
+<meta property="og:image" content="images/every-screen.jpg">
+<link rel="icon" href="site/icon.png">
+<!-- Everything on this page comes from this folder: no fonts, scripts or counters from anybody else. -->
+<style>
+@font-face{font-family:Golos;src:url(site/golos.woff2) format("woff2");font-weight:400 900;font-display:swap}
+:root{color-scheme:dark}
+*{box-sizing:border-box;min-width:0;margin:0}
+html{scroll-behavior:smooth;scroll-padding-top:84px}
+body{background:#07080d;color:#c9ccd6;font:17px/1.6 Golos,system-ui,sans-serif;overflow-x:clip}
+img{display:block;max-width:100%;height:auto}
+a{color:inherit;text-decoration:none}
+a:focus-visible,button:focus-visible{outline:2px solid #fff;outline-offset:3px;border-radius:8px}
+h1,h2{color:#f4f5f8;font-weight:500;letter-spacing:-.025em;line-height:1.06;text-wrap:balance}
+h1{font-size:clamp(38px,6.2vw,76px)}
+h2{font-size:clamp(30px,4vw,50px)}
+h3{color:#f4f5f8;font-size:18px;font-weight:500;line-height:1.35}
+.in{width:min(1200px,100% - 40px);margin-inline:auto}
+header{position:sticky;top:0;z-index:2;background:#07080de6}
+header .in{display:flex;align-items:center;gap:28px;height:68px}
+.brand{display:flex;align-items:center;gap:13px;margin-right:auto}
+.brand img:first-child{height:32px}.brand img:last-child{height:12px}
+nav{display:flex;gap:26px;font-size:15px}
+nav a,footer a{padding-block:10px;color:#a3a8b8}nav a:hover,footer a:hover{color:#fff}
+.hero{text-align:center;padding-top:clamp(44px,7vw,92px)}
+.hero p{max-width:35em;margin:22px auto 30px;font-size:clamp(17px,1.6vw,20px)}
+.go{display:flex;flex-wrap:wrap;gap:12px;justify-content:center}
+.btn{display:inline-flex;align-items:center;min-height:50px;padding:0 26px;border-radius:25px;background:#f4f5f8;color:#07080d;font-weight:500}
+.btn.quiet{background:#171a24;color:#f4f5f8}.btn:hover{background:#fff}.btn.quiet:hover{background:#232838}
+.wide{width:min(1500px,100%);margin:clamp(20px,3vw,44px) auto 0}
+section{padding-block:clamp(56px,8vw,116px)}
+.lead{max-width:39em;margin-top:18px}
+.say{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:20px 64px;align-items:end}.say .lead{margin:0}
+.tv{margin-top:42px;border-radius:14px;overflow:hidden;background:#000}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:36px 28px;margin-top:28px}
+.pair img{border-radius:12px}.pair h3{margin-top:16px}.pair p,.list p{color:#a3a8b8;font-size:16px}
+.night{background:#0d0f17}
+.list{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:36px 44px;margin-top:46px}
+.list h3{margin-bottom:5px}
+.own{background:#d9dbe1;color:#33363f}.own h2{color:#07080d;max-width:17em}.own .lead{font-size:19px}
+pre{margin-top:30px;padding:22px 24px;border-radius:14px;background:#000;color:#e4e6ee;font:15px/1.75 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow-x:auto}
+.box{position:relative}.box button{position:absolute;top:10px;right:10px;min-height:44px;padding:0 18px;border:0;border-radius:22px;background:#232838;color:#f4f5f8;font:500 15px Golos,system-ui,sans-serif;cursor:pointer}
+.box pre{padding-top:66px}
+.after{margin-top:24px}.after a{color:#9cc8f5;text-decoration:underline;text-underline-offset:3px}
+footer{padding-block:44px 60px;border-top:1px solid #1b1e29;font-size:14px;color:#8b90a0}
+footer nav{flex-wrap:wrap;margin-bottom:16px}footer p{max-width:62em}
+@media(max-width:820px){.say,.pair{grid-template-columns:minmax(0,1fr)}.list{grid-template-columns:repeat(2,minmax(0,1fr));gap:30px 26px}header nav a:not(:last-child){display:none}.hero .wide{width:150%;margin-left:-18%;max-width:none}.hero{overflow:hidden}}
+@media(max-width:520px){.list{grid-template-columns:minmax(0,1fr)}.night .phones{width:210%;max-width:none}.scroll{overflow-x:auto}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<header><div class="in">
+  <a class="brand" href="#top" aria-label="LENTA"><img src="site/mark.png" alt="" width="27" height="32"><img src="site/wordmark.png" alt="LENTA"></a>
+  <nav><a href="#television">Television</a><a href="#phone">Phone and tablet</a><a href="#install">Install</a><a href="https://github.com/vladsavekovv/lenta">GitHub</a></nav>
+</div></header>
+
+<main id="top">
+<div class="hero">
+  <div class="in">
+    <h1>Your own streaming service at home.</h1>
+    <p>LENTA turns one computer in your home into a place for all your movies, TV shows, live TV, music, audiobooks and photos. It is free, and it is yours.</p>
+    <div class="go"><a class="btn" href="#install">Install LENTA</a><a class="btn quiet" href="https://github.com/vladsavekovv/lenta">See it on GitHub</a></div>
+  </div>
+  <img class="wide" src="images/every-screen.jpg" alt="LENTA on a television and two phones" width="2000" height="1075">
+</div>
+
+<section id="television"><div class="in">
+  <div class="say"><h2>Made for the biggest screen in the house.</h2>
+  <p class="lead">A new native app for Android TV. It opens in about a second, follows the remote without a jerk, and plays with the television's own decoder. It is being tested now, and will be here when it is ready.</p></div>
+  <img class="tv" src="images/android-tv-library.jpg" alt="A library of films on an Android television" width="1280" height="720" style="width:100%">
+  <div class="pair">
+    <div><img src="images/android-tv-channel.jpg" alt="A live channel on a television" width="1280" height="720" loading="lazy"><h3>Live TV you can go back in</h3><p>From a USB tuner or your internet provider. Missed the beginning? On channels that keep their past, start the programme again.</p></div>
+    <div><img src="images/android-tv-themed.jpg" alt="A themed section on a television" width="1280" height="720" loading="lazy"><h3>A Home that changes with the season</h3><p>Christmas, Halloween and Easter come and go by themselves. Or make a section of your own, from a few plain words.</p></div>
+  </div>
+</div></section>
+
+<section id="phone" class="night"><div class="in">
+  <div class="say"><h2>The same library in your pocket.</h2>
+  <p class="lead">The Android app for phones and tablets is ready for every day. Turn the phone and the film fills the screen. Stop on one screen, go on where you were on another.</p></div>
+</div><div class="scroll"><img class="wide phones" src="images/phones.jpg" alt="Four screens of LENTA on an Android phone" width="2000" height="950" loading="lazy" style="-webkit-mask-image:linear-gradient(transparent,#000 9%,#000 90%,transparent);mask-image:linear-gradient(transparent,#000 9%,#000 90%,transparent)"></div></section>
+
+<section class="own"><div class="in">
+  <h2>No accounts with us. No subscription. No cloud. No tracking.</h2>
+  <p class="lead">Your films stay on your disks, and what you watch stays in your home. LENTA is in the public domain: use it, change it, share it.</p>
+</div></section>
+
+<section><div class="in">
+  <h2>And everything around it.</h2>
+  <div class="list">
+    <div><h3>Plays what you have</h3><p>Files play as they are when the screen can. When it can't, LENTA converts them on the way, on your graphics card if there is one.</p></div>
+    <div><h3>A search that understands</h3><p>“80s horror”, “nolan space”. Words in any order, spelling mistakes included.</p></div>
+    <div><h3>Out Now and Coming soon</h3><p>What has just come out that you do not have, and what everybody is waiting for.</p></div>
+    <div><h3>Subtitles in your language</h3><p>From the film, from a file, or found for you. Size, colour and timing as you like them.</p></div>
+    <div><h3>Everybody has their own</h3><p>A history, a list and libraries for each person in the family.</p></div>
+    <div><h3>Activity</h3><p>What was watched, where, and how well it played. Only in your own database.</p></div>
+  </div>
+</div></section>
+
+<section id="install" class="night"><div class="in">
+  <div class="say"><h2>Running in a few minutes.</h2>
+  <p class="lead">On a NAS, a mini PC or an old laptop with Docker and a 64-bit Intel or AMD processor. Point the two media lines in compose.yaml at your own folders before the last command.</p></div>
+  <div class="box"><button id="copy" type="button">Copy</button><pre id="code">mkdir lenta &amp;&amp; cd lenta
+curl -fsSLO https://raw.githubusercontent.com/vladsavekovv/lenta/main/compose.yaml
+docker compose up -d</pre></div>
+  <p class="after">Then open port 8484 of that computer in a browser. Without Docker, or with a tuner and a graphics card: <a href="https://github.com/vladsavekovv/lenta/blob/main/docs/INSTALL.md">the install guide</a>.</p>
+</div></section>
+</main>
+
+<footer><div class="in">
+  <nav><a href="https://github.com/vladsavekovv/lenta">GitHub</a><a href="https://github.com/vladsavekovv/lenta/blob/main/docs/USER-GUIDE.md">User guide</a><a href="https://github.com/vladsavekovv/lenta/blob/main/CHANGELOG.md">What's new</a><a href="https://github.com/vladsavekovv/lenta/issues">Report a problem</a></nav>
+  <p>Film posters, artwork and logos in the pictures belong to their owners and only show how LENTA displays your own library; some of the films are invented. LENTA is not affiliated with any of them. You are responsible for the media you add to it.</p>
+</div></footer>
+<script>
+{ const b = document.getElementById('copy'), c = document.getElementById('code');
+  b.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(c.textContent); b.textContent = 'Copied'; }
+    catch { getSelection().selectAllChildren(c); b.textContent = 'Selected'; }
+    setTimeout(() => { b.textContent = 'Copy'; }, 2000); }); }
+</script>
+</body>
+</html>

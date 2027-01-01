@@ -29,6 +29,18 @@ def check(name, ok):
         fails.append(name)
 
 
+# Half the films of the test library are names without a file. The first film on Home can be one of them,
+# and then the page rightly says "No playable file" and every check on the player fails for nothing.
+PLAYABLE = """async () => {
+  const ids = [...new Set([...document.querySelectorAll('.card[data-kind="movie"]')].map(c => c.dataset.id))];
+  for (const id of ids) {
+    const r = await fetch('/api/items/' + id, { credentials: 'same-origin' });
+    const it = r.ok ? await r.json() : {};
+    if ((it.files || []).some(f => (f.duration || it.duration || 0) >= 30)) return id;
+  }
+  return null; }"""
+
+
 print("1. the focus ring is actually reachable in every theme")
 # A selector is not code: nothing warns you, nothing throws, the rule is simply dropped. These are the
 # ones that matter, because they are the only thing telling you where the remote is pointing.
@@ -227,19 +239,30 @@ if sync_playwright:
         # A film, named as such. "The first card on Home" is not a film: it depends on what rows this
         # server happens to have, and with a Live TV row present the first card is a channel — which
         # has no file, so the test failed on a page that was behaving perfectly.
-        page.click('.card[data-kind="movie"] .frame-link, .card[data-kind="show"] .frame-link')
-        page.wait_for_timeout(1500)
+        film = page.evaluate(PLAYABLE)
+        check("a film with a file is on Home", film is not None)
+        # The film's own page, not a card in "Continue watching": that one plays at once, and the Play
+        # button found next was then the banner's, which shows a different film every time.
+        page.evaluate(f"location.hash = '#/item/{film}'")
+        page.wait_for_timeout(2500)
         page.evaluate("document.querySelector('.btn.primary, .hero .btn')?.click()")
         st = plays("a film")
         check(f"a film reaches the picture: {st}", bool(st and st["t"] > 0.3))
-        check("the library was fetched when it was needed", page.evaluate("!!window.Hls") is True)
+        if page.evaluate("(document.querySelector('.player video')?.src || '').includes('/api/stream/file/')"):
+            print("  skip  the library was fetched when it was needed: this film plays as the file it is, without it")
+        else:
+            check("the library was fetched when it was needed", page.evaluate("!!window.Hls") is True)
 
         page.evaluate("document.querySelector('.player [data-a=\"close\"]')?.click()")
         page.wait_for_timeout(500)
-        ch = page.evaluate("(async () => { const r = await fetch('/api/livetv/channels',"
-                           " { credentials: 'same-origin' }); const j = await r.json();"
-                           " return (j.channels || [])[0]?.id ?? null; })()")
-        if ch:
+        # The test server's own tuner is a name only (runlive.py): its channels can never give a picture.
+        ch, stub = page.evaluate("(async () => { const r = await fetch('/api/livetv/channels',"
+                                 " { credentials: 'same-origin' }); const c = ((await r.json()).channels || [])"
+                                 "  .sort((a, b) => (a.source === 'Test tuner') - (b.source === 'Test tuner'))[0];"
+                                 " return [c?.id ?? null, c?.source === 'Test tuner']; })()")
+        if ch and stub:
+            print("  skip  a live channel reaches the picture: this server has only the stub tuner's channels")
+        elif ch:
             page.evaluate(f"location.hash = '#/play/live/{ch}'")
             st = plays("a channel")
             check(f"a live channel reaches the picture: {st}", bool(st and st["t"] > 0.3))
@@ -640,7 +663,7 @@ if sync_playwright:
         page.goto(f"{BASE}/?tv=1&keys=1", wait_until="domcontentloaded")
         page.wait_for_selector('.card[data-kind="movie"]', timeout=30000)
         page.wait_for_timeout(1500)
-        mid = page.evaluate("document.querySelector('.card[data-kind=\"movie\"]').getAttribute('data-id')")
+        mid = page.evaluate(PLAYABLE)
         page.evaluate(f"location.hash = '/item/{mid}'")
         page.wait_for_timeout(2500)
         page.evaluate("""() => { const b = [...document.querySelectorAll('button, a')]

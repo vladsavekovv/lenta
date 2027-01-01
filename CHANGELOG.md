@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.41.0 — the phone app reaches to the top of the screen
+
+**In the Android app the bar with the clock was a black strip above LENTA.** With the Netflix or HBO Max look on a phone the page now goes
+on behind it: the colour of the film on Home runs up to the edge of the screen, and the clock and the battery stand on it. When
+you scroll, the top turns black as the header does, so nothing runs through the clock.
+
+- This needs **Android app 1.3.0** (`web/download/lenta.apk`, installs over 1.2.0). With an older app, in a browser, held sideways
+  and with the other themes, everything looks as before.
+- The line with the menu in Settings now keeps clear of the clock and the camera on every phone.
+
+## 1.40.2 — what LENTA has saved stays saved, and films go on sooner
+
+**A change could be lost without a word when another program opened LENTA's database while LENTA was running**: a check
+with `sqlite3`, a script, or LENTA's own tool for a forgotten password. LENTA said "saved", and from that moment wrote to a
+file that had been deleted under it. What was watched, changed or added after that was gone at the next start.
+
+The cause was the look LENTA takes every ten seconds at the disk its data is on, new in 1.38.5. It opened the database for
+it, and closing it again gave up the lock that tells other programs LENTA is there. It now asks the disk itself and leaves
+the database alone. A disk or NAS that goes away is noticed as before.
+
+- If nothing but LENTA ever opened the database, nothing was lost.
+
+**Some films took many seconds to go on in the middle.** In films made with "open groups" (many copies of Blu-rays) there are
+places no browser can begin at. LENTA asks FFmpeg about the place first and converts the film from there, but newer versions of
+FFmpeg never finished that answer. After four seconds LENTA took the place for a good one, the film did not start, and it had to
+be started a second time. The answer now takes a fraction of a second.
+
 ## 1.40.1 — going back in a channel on a television
 
 **On a television that plays channels with its own player, a channel watched back could jump eight seconds ahead and then

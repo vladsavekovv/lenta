@@ -2,6 +2,15 @@
    Loaded after app.css. Phones are up to 720 px wide; touch rules apply to any touch screen. */
 
 :root { --tabbar-h: 0px; }
+/* How much of the top belongs to the phone: the camera, or in the Android app the see-through status bar.
+   The app says how high that bar is (--app-bar) once the page has asked to draw behind it (app.js appBarColors). */
+:root { --safe-top: 0px; }                  /* an engine without env() (televisions of 2019) keeps this */
+@supports (padding-top: env(safe-area-inset-top)) { :root { --safe-top: env(safe-area-inset-top); } }
+html.app-clear { --safe-top: max(env(safe-area-inset-top, 0px), var(--app-bar, 0px)); }
+/* scrolled: what passes under the clock is covered, as the header is */
+html.app-clear body::before { content: ""; position: fixed; z-index: 59; top: 0; left: 0; right: 0; height: var(--safe-top);
+  background: #000; opacity: 0; transition: opacity .25s ease; pointer-events: none; }
+html.app-clear.mh-solid body::before { opacity: 1; }
 /* Nothing may make the page wider than the screen: a wider page lets it slide sideways, and inside the
    Android app's WebView it would stretch the whole layout. */
 .app, .view { overflow-x: clip; }
@@ -75,7 +84,7 @@
   body.has-music .toasts { bottom: calc(var(--tabbar-h) + var(--dock-h) + 12px); }
 
   /* ---------- pages ---------- */
-  .page { padding-top: calc(22px + env(safe-area-inset-top)); }
+  .page { padding-top: calc(22px + var(--safe-top)); }
   .page-title { font-size: clamp(30px, 9vw, 40px); }
   .hero { min-height: min(68vh, 560px); padding-bottom: 28px; }
   .hero .hero-body h1, .hero h1 { font-size: clamp(34px, 10vw, 52px); }
@@ -97,13 +106,13 @@
 
   /* dialogs fill the phone */
   .modal-back { align-items: flex-end; padding: 0; }
-  .modal { width: 100% !important; max-width: none; max-height: calc(100dvh - env(safe-area-inset-top) - 12px); border-radius: 18px 18px 0 0;
+  .modal { width: 100% !important; max-width: none; max-height: calc(100dvh - var(--safe-top) - 12px); border-radius: 18px 18px 0 0;
     padding-bottom: calc(18px + env(safe-area-inset-bottom)); overflow-y: auto; }
   .modal form { background: inherit; }      /* the buttons below take their background from it; without it the page showed through */
   .modal .foot { position: sticky; bottom: calc(-18px - env(safe-area-inset-bottom)); background: inherit; padding-top: 12px; }
 
   /* title pages */
-  .d-hero { padding-top: calc(80px + env(safe-area-inset-top)); }
+  .d-hero { padding-top: calc(80px + var(--safe-top)); }
   .d-info { grid-template-columns: 1fr !important; }
   .d-info > .card.poster { width: 120px; }
   .facts { grid-template-columns: max-content 1fr; font-size: 13.5px; gap: 5px 14px; }
@@ -117,10 +126,10 @@
   .dock { bottom: var(--tabbar-h); left: 0; }
   .player.mini { bottom: var(--tabbar-h); left: 0; }
   /* album pages: cover above the title */
-  .d-hero[style*="grid-template-columns"] { grid-template-columns: 1fr !important; gap: 22px !important; padding-top: calc(36px + env(safe-area-inset-top)) !important; }
+  .d-hero[style*="grid-template-columns"] { grid-template-columns: 1fr !important; gap: 22px !important; padding-top: calc(36px + var(--safe-top)) !important; }
 
   .lightbox { background: #000; }
-  .lb-top { padding-top: calc(12px + env(safe-area-inset-top)); }
+  .lb-top { padding-top: calc(12px + var(--safe-top)); }
   .lb-bottom { padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
 
   /* menus that still open as popups (e.g. inside dialogs) stay on screen */
@@ -164,7 +173,7 @@
 .player.touch .seek:hover .rail-bar { top: 15px; height: 5px; }
 .player.touch .seek:not(.dragging) .tip { display: none; }
 .player.touch .volume, .player.touch #pmute { display: none; }
-.player .top { padding-top: calc(18px + env(safe-area-inset-top)); padding-left: max(var(--gutter), env(safe-area-inset-left)); padding-right: max(var(--gutter), env(safe-area-inset-right)); }
+.player .top { padding-top: calc(18px + var(--safe-top)); padding-left: max(var(--gutter), env(safe-area-inset-left)); padding-right: max(var(--gutter), env(safe-area-inset-right)); }
 .player .bottom { padding-bottom: calc(18px + env(safe-area-inset-bottom)); padding-left: max(var(--gutter), env(safe-area-inset-left)); padding-right: max(var(--gutter), env(safe-area-inset-right)); }
 .seek-flash {
   position: absolute; top: 0; bottom: 0; width: 38%; display: grid; place-items: center; z-index: 1; pointer-events: none;
@@ -191,7 +200,7 @@
 }
 
 /* installed app: content under the status bar */
-.standalone .page-head, .standalone .auth { padding-top: env(safe-area-inset-top); }
+.standalone .page-head, .standalone .auth { padding-top: var(--safe-top); }
 .lib-item a { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 
 

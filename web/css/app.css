@@ -1090,7 +1090,7 @@ body.rail-collapsed .rail a:hover, body.rail-collapsed .rail button.navlike:hove
 .hero-pill svg { width: 17px; height: 17px; }
 /* phones: top right of the banner, clear of the Play / More info buttons */
 @media (max-width: 720px), (max-height: 500px) and (hover: none), (max-height: 500px) and (any-pointer: coarse) {
-  .hero-pill { top: calc(14px + env(safe-area-inset-top)); bottom: auto; right: 12px; }
+  .hero-pill { top: calc(14px + var(--safe-top)); bottom: auto; right: 12px; }
 }
 .hero > .art, .hero > .hero-body { transition: opacity .6s ease; }
 .hero.swapping > .art, .hero.swapping > .hero-body, .hero.swapping > .hero-trailer { opacity: 0; }
@@ -1660,7 +1660,7 @@ html.tv ::-webkit-scrollbar { display: none; }                   /* TVs: no scro
   /* The sidebar scrolls inside itself and keeps the page still. Here it is part of the page and must do neither: since
      Chrome 144 `overscroll-behavior` holds the page also where the box has nothing to scroll (1.38.3). */
   .sset-nav { position: static; height: auto; overflow: visible; overscroll-behavior: auto; border-right: 0; border-bottom: 1px solid var(--line); padding: 0; background: rgb(var(--deep-rgb) / .4); }
-  .sset-menu-btn { display: flex; align-items: center; gap: 12px; width: 100%; padding: 14px var(--gutter); background: none; border: 0;
+  .sset-menu-btn { display: flex; align-items: center; gap: 12px; width: 100%; padding: calc(14px + var(--safe-top)) var(--gutter) 14px; background: none; border: 0;
     color: var(--text); font: 500 15px inherit; text-align: left; cursor: pointer; }
   .sset-menu-btn span { flex: 1; }
   .sset-menu-btn svg { width: 20px; height: 20px; }
