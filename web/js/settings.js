@@ -167,7 +167,10 @@ export async function renderSettings(target = $('#view'), page = 'appearance') {
 
       <section class="panel" data-panel="app"><h3>LENTA app</h3>
         ${inAndroidApp() ? html`<p class="lead">You're using the LENTA Android app ${window.LentaApp.version()}, connected to <b>${location.host}</b>.</p>
-          <button class="btn" id="p-change-server">Change server…</button>`
+          <button class="btn" id="p-change-server">Change server…</button>
+          <p class="lead" style="margin-top:16px">A newer app comes with a newer LENTA on your server. Download it here, then open it from the phone's
+            notifications and press <b>Update</b>. You stay signed in.</p>
+          <a class="btn" href="/download/lenta.apk" download>${icon('download')}Download the Android app (APK)</a>`
         : html`<p class="lead" id="p-install-text">${installHelp()}</p>
           <button class="btn primary" id="p-install" ${installAvailable() ? '' : raw('hidden')}>${icon('download')}Install the LENTA app</button>
           ${isAndroid() ? html`<p class="lead" style="margin-top:16px">Or get the Android app: it opens LENTA full screen and needs no browser settings.

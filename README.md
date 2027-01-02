@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-1.41.0-8a5cf6">
+  <img alt="Version" src="https://img.shields.io/badge/version-1.41.3-8a5cf6">
   <a href="docs/DOCKER.md"><img alt="Docker image" src="https://img.shields.io/badge/Docker-ghcr.io%2Fvladsavekovv%2Flenta-2496ED?logo=docker&logoColor=white"></a>
   <img alt="Ubuntu" src="https://img.shields.io/badge/Ubuntu-24.04%20%7C%2026.04-E95420?logo=ubuntu&logoColor=white">
   <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white">
@@ -84,7 +84,7 @@ jerk, and plays films and channels with the television's own decoder.
 | **Movies, TV shows, Live TV, guide** | ✅ | ✅ |
 | **Search, My list, themed Home, Out Now** | ✅ | ✅ |
 | **Quality, soundtrack, subtitles, speed, Skip intro** | ✅ | ✅ |
-| **Music, audiobooks, photos, Activity** | ✅ | On the way |
+| **Music, audiobooks, photos, Activity** | ✅ | ✅ |
 | **Get it** | In LENTA: *Settings › LENTA app › Download the Android app (APK)* ([how](docs/USER-GUIDE.md#android-app-apk)) | Follow this page |
 
 On a **Samsung TV** there is a [separate app](docs/SAMSUNG-TV.md), still work in progress. On everything else, open LENTA in the browser.
@@ -304,8 +304,8 @@ Everything since 1.2 has gone into two things: **live television**, and **watchi
 **Streaming that just works**
 - ⚡ Direct play when the device can, light repackaging when it nearly can, full conversion when it must
 - 🚀 Hardware conversion on NVIDIA (NVENC), Intel Quick Sync and AMD/Intel VA-API, with HDR tone mapping
-- 📱 An **Android app for phones and tablets** (APK): full-screen video sideways, picture-in-picture when you press Home,
-  music and audiobooks with the screen off
+- 📱 An **Android app for phones and tablets** (APK): full-screen video sideways, a small window when you press Home that
+  makes way for another app's sound and then goes on by itself, music and audiobooks with the screen off
 - 📺 A **new native app for Android TVs, phones and tablets**, [in testing](#-the-android-apps), and a **Samsung TV app**
   with remote-control navigation
 - 🌐 Phone and tablet layouts in the browser, and an installable web app

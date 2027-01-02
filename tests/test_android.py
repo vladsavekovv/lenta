@@ -319,6 +319,9 @@ code = (ANDROID / "app_code.py").read_text()
 # onStop sends this when the small window is closed; without it a film goes on playing unseen.
 check("the page defines window.lentaPipClosed, which onStop calls",
       "lentaPipClosed" in code and "window.lentaPipClosed" in player)
+# the small window's own button: without the function it would do nothing
+check("and window.lentaPipToggle, which the small window's button calls",
+      "lentaPipToggle" in code and "window.lentaPipToggle" in player)
 # onPictureInPictureModeChanged adds this class; without the rules the small window shows the
 # whole interface shrunk instead of just the picture.
 check("and the stylesheet has rules for the 'pip' class the app adds",

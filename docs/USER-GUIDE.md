@@ -398,10 +398,13 @@ screen, without a browser and without any browser settings:
    developer: tap *More details › Install anyway* (it's your own app, not from the Play Store).
 3. Open **LENTA**, type your server's address (for example `192.168.1.50:8484`) and tap **Connect**.
 
+**Updating the app:** *Settings › LENTA app › Download the Android app (APK)* is inside the app too. When it is downloaded, open it from the
+phone's notifications and tap **Update**; Android asks once to allow it. You stay signed in.
+
 In the app: videos open in full screen the moment they start, sideways, with the system bars hidden and the
 picture using the whole screen, the strip beside the camera included (swipe in from an edge to see the bars for a
 moment); Back goes back in LENTA; the screen stays on while a video plays; pressing Home while a video plays keeps it going in a small picture-in-picture window
-(close that window to stop it); music and audiobooks keep playing with the screen off, the status and navigation
+(close that window to stop it; it pauses while another app has the sound, and goes on when that app is silent); music and audiobooks keep playing with the screen off, the status and navigation
 bars take your theme's colour, *Download original file* uses Android's downloads, artwork uploads use the
 phone's file picker, and links to other sites (IMDb, Wikipedia) open in your browser.
 

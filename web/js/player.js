@@ -479,16 +479,47 @@ function pauseBy(who) {
 const AUTO_RESUMES = 3;                 // a set that keeps pausing by itself is not fought forever …
 const AUTO_WINDOW = 60000;              // … at most this many restarts a minute, then it is reported
 function guardPause() {
-  if (!P || !P.video || P.live) return;
-  const v = P.video;
-  if (!v.paused || v.ended || P.pauseWho) return;
-  if (document.hidden) { P.pauseWho = 'hidden'; return; }     // in the background: not ours to restart
+  if (!P || !P.video) return;
+  const v = P.video, small = document.documentElement.classList.contains('pip');
+  if (!v.paused || v.ended || P.pauseWho || (P.live && !small)) return;
+  // In the background: not ours to restart. The app's small window is the background too, although the page counts as visible there:
+  // the phone paused this because another app took the sound, and taking it back stopped that app (YouTube, 2 Jan 2027).
+  if (document.hidden || small) { P.pauseWho = 'hidden'; if (small) playWhenQuiet(); return; }
   const now = Date.now();
   P.autoResumes = (P.autoResumes || []).filter(t => now - t < AUTO_WINDOW);
   if (P.autoResumes.length >= AUTO_RESUMES) { P.pauseWho = 'device'; tvNote('play', 'paused by the device, again — left for the remote'); return; }
   P.autoResumes.push(now);
   tvNote('play', 'paused by nobody — playing again');
   playNow();
+}
+// Vlad, 2 Jan 2027: "once youtube clip is paused or stopped Lenta must continue the playing right away". Android never says that the other
+// app is done, so the page asks the app (1.3.2) whether anything else is to be heard. Between two clips YouTube is silent for about half
+// a second (0.6 s seen on a phone), hence 1.5 s of silence; and longer when nothing was heard yet, because the clip may still be loading.
+// LENTA's own sound counts too, for 10 s after a pause (the WebView keeps its player open: 10.0 s, measured six times). Waiting for that
+// made LENTA stand still after a short clip (Vlad, 2 Jan), so app 1.3.3 also counts the players: two are ours and the other app's, one is ours.
+const OWN_TAIL = 10000;
+function playWhenQuiet() {
+  const phone = window.LentaApp;
+  if (!phone || typeof phone.otherSound !== 'function') return;      // an older app: the button plays it
+  const mine = P, STEP = 300, since = mine.pausedAt || Date.now(), counts = typeof phone.sounds === 'function';
+  let quiet = 0, heard = false, twice = 0, last = true;
+  const busy = () => {
+    const t = Date.now() - since, n = counts ? phone.sounds() : 0;
+    if (!counts || t > OWN_TAIL + 600) { last = phone.otherSound(); if (last && t > 1200) heard = true; return last; }
+    if (n > 1) { twice++; last = true; if (twice > 1) heard = true; }
+    else if (!n || (heard && t < OWN_TAIL - 400)) last = false;      // one left, and ours is still open: the other app is silent
+    return last;                                                       // around the moment ours closes: what it was before
+  };
+  clearInterval(mine.quietTimer);
+  mine.quietTimer = setInterval(() => {
+    if (P !== mine || mine.pauseWho !== 'hidden' || !mine.video.paused) { clearInterval(mine.quietTimer); return; }      // played, or paused by somebody
+    if (busy() || document.hidden) { quiet = 0; return; }              // hidden: the screen is off, nothing starts to play in the dark
+    quiet += STEP;
+    if (quiet < (heard ? 1500 : 5000)) return;
+    clearInterval(mine.quietTimer);
+    tvNote('play', 'the other app is silent — playing again');
+    playByHand();
+  }, STEP);
 }
 // After a film is started, look once that it really got going: a start the engine ignored, or a picture
 // that never moved, is a pause nobody asked for (the 2017 set after a cold start, 18 Nov).
@@ -904,7 +935,9 @@ const VIDEO = {
 dockRegister(VIDEO, { priority: 2 });
 
 // Android app: the picture-in-picture window was closed — the video stops, like in any video app
-window.lentaPipClosed = () => { if (P && !P.video.paused) pauseBy('app'); };
+window.lentaPipClosed = () => { if (P && (!P.video.paused || P.pauseWho === 'hidden')) pauseBy('app'); };      // waiting for another app's silence ends too
+// … and its own button, play or pause (app 1.3.1)
+window.lentaPipToggle = () => { if (P) { if (P.video.paused) playByHand(); else pauseBy('you'); } };
 
 // music or an audiobook starts: a minimised video makes way (one thing plays at a time)
 window.addEventListener('lenta:music-start', () => { if (P?.mini) closePlayer({ navigate: false }); });

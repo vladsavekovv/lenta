@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.41.3 — the film goes on after a short clip too
+
+**After a YouTube clip of less than ten seconds, LENTA in the small window seemed not to go on at all.** Android counts LENTA's own sound
+for ten seconds after a pause, and LENTA took that for the other app. It now tells the two apart, and plays on about a second and a half after
+the other app is silent, however short the clip was. This needs **Android app 1.3.3**.
+
+- Closing the small window while LENTA waits for the other app now ends the waiting: the film does not start later by itself.
+
+## 1.41.2 — the film goes on by itself when the other app is done
+
+**With a film in the small window on an Android phone, LENTA now plays on when YouTube is paused or closed.** Since 1.41.1 it waited for
+you to press play. Android never tells an app that another one has finished, so LENTA listens whether anything else can be heard: after a
+second and a half of silence the film goes on. It does not in the short gap between two clips, during a call, or when you paused the film
+yourself. A live channel in the small window does the same. This needs **Android app 1.3.2**.
+
+- **The app can be downloaded from inside the app**, under *Settings › LENTA app*. The button was only there when LENTA was open in a browser.
+
+## 1.41.1 — another app on the phone keeps the sound it takes
+
+**With a film in the small window on an Android phone, YouTube stopped again as soon as it started.** The phone paused LENTA, as it
+should, and half a second later LENTA played on and took the sound back. LENTA starts again after a pause nobody asked for, which is
+right on a television that stops by itself, but not when another app has taken the sound. In the small window it now stays paused
+until you press play.
+
+- **The small window has a button for play and pause.** Android showed only the one that closes it. This needs **Android app 1.3.1**
+  (`web/download/lenta.apk`, installs over the older one).
+- **Pause is in the bar under the film on phones and tablets**, beside Stop. Until now it was only on the picture, and Stop alone in the bar
+  looked like the only choice.
+
 ## 1.41.0 — the phone app reaches to the top of the screen
 
 **In the Android app the bar with the clock was a black strip above LENTA.** With the Netflix or HBO Max look on a phone the page now goes

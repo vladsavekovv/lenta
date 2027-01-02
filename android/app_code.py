@@ -11,6 +11,7 @@ What the app does (it is a full-screen window onto your LENTA server):
                 clearTop(on): the page draws behind the status bar. The app then tells the page how high the bar is, in the
                 CSS variable --app-bar. Only a page that asks gets this, and every new page has to ask again.
   Ui            runs Bridge requests on the main thread.
+  Tap           the small window's play/pause button: tells the page (window.lentaPipToggle).
 
 HTTPS: LENTA's own certificate (issued by "LENTA local CA") is accepted for the saved server's address (and on
 the setup page while you connect); any other certificate problem shows the setup page with an explanation.
@@ -25,7 +26,7 @@ that is not a number — is ignored rather than guessed at. Not BROWSABLE: a web
 """
 from dexwriter import ACC_PUBLIC, ACC_VOLATILE, ClassDef, Field, Method
 
-VERSION = "1.3.0"
+VERSION = "1.3.3"
 LINK_SCHEME = "lenta"              # the manifest's intent filter and link() must agree; build_apk.py reads this
 INTENT = "Landroid/content/Intent;"
 PKG = "app.lenta"
@@ -62,6 +63,11 @@ INS = "Landroid/view/WindowInsets;"
 INSL = "Landroid/view/View$OnApplyWindowInsetsListener;"
 PIPB = "Landroid/app/PictureInPictureParams$Builder;"
 UI_INIT = f"{UI}-><init>({MA}IZI)V"
+TAP, RCV, CTX = "Lapp/lenta/Tap;", "Landroid/content/BroadcastReceiver;", "Landroid/content/Context;"
+PIPP, PEND, ICON, RACT = ("Landroid/app/PictureInPictureParams;", "Landroid/app/PendingIntent;",
+                          "Landroid/graphics/drawable/Icon;", "Landroid/app/RemoteAction;")
+F_TAP = f"{MA}->tap:{TAP}"
+TAPPED = "app.lenta.TAP"          # what the small window's button sends, to this app only
 
 
 def L(name):
@@ -87,7 +93,7 @@ def classes() -> list[ClassDef]:
         Field("web", WV), Field("custom", "Landroid/view/View;"), Field("customCb", CVC), Field("fileCb", VCB),
         Field("host", STR), Field("onSetup", "Z", ACC_PUBLIC | ACC_VOLATILE), Field("wl", WL),
         Field("videoOn", "Z"), Field("wasPip", "Z"), Field("full", "Z"),
-        Field("clear", "Z"), Field("tint", "I")], methods=[
+        Field("clear", "Z"), Field("tint", "I"), Field("tap", TAP)], methods=[
         Method("<init>", "()V", regs=1, code=[
             ("invoke-direct", ["v0"], f"{ACT}-><init>()V"), ("return-void",)]),
 
@@ -108,6 +114,7 @@ def classes() -> list[ClassDef]:
             ("invoke-direct", ["v2", "v1"], "Landroid/graphics/drawable/ColorDrawable;-><init>(I)V"),
             ("invoke-virtual", ["v0", "v2"],
              "Landroid/view/Window;->setBackgroundDrawable(Landroid/graphics/drawable/Drawable;)V"),
+            ("invoke-virtual", ["v6"], f"{MA}->listen()V"),
             ("new-instance", "v0", WV),
             ("invoke-direct", ["v0", "v6"], f"{WV}-><init>(Landroid/content/Context;)V"),
             ("iput-object", "v0", "v6", F_WEB),
@@ -286,10 +293,57 @@ def classes() -> list[ClassDef]:
             ("const/16", "v1", 128),                 # WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
             ("if-eqz", "v3", "off"),
             ("invoke-virtual", ["v0", "v1"], "Landroid/view/Window;->addFlags(I)V"),
-            ("return-void",),
+            ("goto", "button"),
             L("off"),
             ("invoke-virtual", ["v0", "v1"], "Landroid/view/Window;->clearFlags(I)V"),
+            L("button"),                              # in the small window: its button says what it does next
+            ("invoke-virtual", ["v2"], f"{ACT}->isInPictureInPictureMode()Z"),     # only there: Android 8 throws on a set without small windows
+            ("move-result", "v0"),
+            ("if-eqz", "v0", "end"),
+            ("invoke-virtual", ["v2"], f"{MA}->small(){PIPP}"),
+            ("move-result-object", "v0"),
+            ("invoke-virtual", ["v2", "v0"], f"{ACT}->setPictureInPictureParams({PIPP})V"),
+            L("end"),
             ("return-void",)]),
+
+        # the small window: its shape, and one button, play or pause. Android has no button of its own for a web page's film.
+        Method("small", f"(){PIPP}", regs=9, code=[
+            ("new-instance", "v0", PIPB),
+            ("invoke-direct", ["v0"], f"{PIPB}-><init>()V"),
+            ("new-instance", "v1", "Landroid/util/Rational;"),
+            ("const/16", "v2", 16),
+            ("const/16", "v3", 9),
+            ("invoke-direct", ["v1", "v2", "v3"], "Landroid/util/Rational;-><init>(II)V"),
+            ("invoke-virtual", ["v0", "v1"], f"{PIPB}->setAspectRatio(Landroid/util/Rational;){PIPB}"),
+            ("new-instance", "v1", INTENT),
+            ("const-string", "v2", TAPPED),
+            ("invoke-direct", ["v1", "v2"], f"{INTENT}-><init>({STR})V"),
+            ("invoke-virtual", ["v8"], f"{ACT}->getPackageName(){STR}"),
+            ("move-result-object", "v2"),
+            ("invoke-virtual", ["v1", "v2"], f"{INTENT}->setPackage({STR}){INTENT}"),
+            ("const/4", "v2", 0),
+            ("const", "v3", 0x0C000000),              # FLAG_IMMUTABLE | FLAG_UPDATE_CURRENT
+            ("invoke-static", ["v8", "v2", "v1", "v3"], f"{PEND}->getBroadcast({CTX}I{INTENT}I){PEND}"),
+            ("move-result-object", "v4"),
+            ("const-string", "v2", "Play"),
+            ("const", "v3", 0x01080024),              # android.R.drawable.ic_media_play
+            ("iget-boolean", "v1", "v8", F_VIDEO),
+            ("if-eqz", "v1", "sign"),
+            ("const-string", "v2", "Pause"),
+            ("const", "v3", 0x01080023),              # android.R.drawable.ic_media_pause
+            L("sign"),
+            ("const-string", "v1", "android"),
+            ("invoke-static", ["v1", "v3"], f"{ICON}->createWithResource({STR}I){ICON}"),
+            ("move-result-object", "v3"),
+            ("new-instance", "v1", RACT),
+            ("invoke-direct", ["v1", "v3", "v2", "v2", "v4"],
+             f"{RACT}-><init>({ICON}Ljava/lang/CharSequence;Ljava/lang/CharSequence;{PEND})V"),
+            ("invoke-static", ["v1"], f"Ljava/util/Collections;->singletonList({OBJ})Ljava/util/List;"),
+            ("move-result-object", "v1"),
+            ("invoke-virtual", ["v0", "v1"], f"{PIPB}->setActions(Ljava/util/List;){PIPB}"),
+            ("invoke-virtual", ["v0"], f"{PIPB}->build(){PIPP}"),
+            ("move-result-object", "v0"),
+            ("return-object", "v0")]),
 
         # audio: music or an audiobook is playing — keep the CPU awake so it goes on with the screen off
         Method("audio", "(Z)V", regs=5, code=[
@@ -403,15 +457,7 @@ def classes() -> list[ClassDef]:
             ("invoke-super", ["v4"], f"{ACT}->onUserLeaveHint()V"),
             ("iget-boolean", "v0", "v4", F_VIDEO),
             ("if-eqz", "v0", "end"),
-            ("new-instance", "v0", PIPB),
-            ("invoke-direct", ["v0"], f"{PIPB}-><init>()V"),
-            ("new-instance", "v1", "Landroid/util/Rational;"),
-            ("const/16", "v2", 16),
-            ("const/16", "v3", 9),
-            ("invoke-direct", ["v1", "v2", "v3"], "Landroid/util/Rational;-><init>(II)V"),
-            ("invoke-virtual", ["v0", "v1"], f"{PIPB}->setAspectRatio(Landroid/util/Rational;){PIPB}"),
-            ("move-result-object", "v0"),
-            ("invoke-virtual", ["v0"], f"{PIPB}->build()Landroid/app/PictureInPictureParams;"),
+            ("invoke-virtual", ["v4"], f"{MA}->small(){PIPP}"),
             ("move-result-object", "v0"),
             ("invoke-virtual", ["v4", "v0"], f"{ACT}->enterPictureInPictureMode(Landroid/app/PictureInPictureParams;)Z"),
             L("end"),
@@ -526,8 +572,28 @@ def classes() -> list[ClassDef]:
             L("end"),
             ("return-void",)]),
 
+        # the small window's button reaches the page through here
+        Method("listen", "()V", regs=6, code=[
+            ("new-instance", "v0", TAP),
+            ("invoke-direct", ["v0", "v5"], f"{TAP}-><init>({MA})V"),
+            ("iput-object", "v0", "v5", F_TAP),
+            ("new-instance", "v1", "Landroid/content/IntentFilter;"),
+            ("const-string", "v2", TAPPED),
+            ("invoke-direct", ["v1", "v2"], f"Landroid/content/IntentFilter;-><init>({STR})V"),
+            ("sget", "v2", "Landroid/os/Build$VERSION;->SDK_INT:I"),
+            ("const/16", "v3", 33),
+            ("if-lt", "v2", "v3", "old"),
+            ("const/4", "v2", 4),                     # RECEIVER_NOT_EXPORTED: no other app can press it (Android 13+ wants to be told)
+            ("invoke-virtual", ["v5", "v0", "v1", "v2"], f"{ACT}->registerReceiver({RCV}Landroid/content/IntentFilter;I){INTENT}"),
+            ("return-void",),
+            L("old"),
+            ("invoke-virtual", ["v5", "v0", "v1"], f"{ACT}->registerReceiver({RCV}Landroid/content/IntentFilter;){INTENT}"),
+            ("return-void",)]),
+
         # closing the app: let go of the wake lock
         Method("onDestroy", "()V", regs=2, code=[
+            ("iget-object", "v0", "v1", F_TAP),
+            ("invoke-virtual", ["v1", "v0"], f"{ACT}->unregisterReceiver({RCV})V"),
             ("const/4", "v0", 0),
             ("invoke-virtual", ["v1", "v0"], f"{MA}->audio(Z)V"),
             ("invoke-super", ["v1"], f"{ACT}->onDestroy()V"),
@@ -938,6 +1004,38 @@ def classes() -> list[ClassDef]:
         Method("setColors", "(I)V", regs=6, annotations=[JSI], code=ui_call(4, num="v5")),
         Method("fullscreen", "(Z)V", regs=6, annotations=[JSI], code=ui_call(5, flag="v5")),
         Method("clearTop", "(Z)V", regs=6, annotations=[JSI], code=ui_call(6, flag="v5")),
+        # is something else to be heard, or a call going on? The page asks while another app has the sound (1.3.2)
+        Method("otherSound", "()Z", regs=4, annotations=[JSI], code=[
+            ("iget-object", "v0", "v3", f"{BR}->a:{MA}"),
+            ("const-string", "v1", "audio"),          # Context.AUDIO_SERVICE
+            ("invoke-virtual", ["v0", "v1"], f"{ACT}->getSystemService({STR}){OBJ}"),
+            ("move-result-object", "v0"),
+            ("check-cast", "v0", "Landroid/media/AudioManager;"),
+            ("invoke-virtual", ["v0"], "Landroid/media/AudioManager;->getMode()I"),
+            ("move-result", "v1"),
+            ("const/4", "v2", 1),
+            ("if-nez", "v1", "yes"),                  # not MODE_NORMAL: it rings, or somebody talks
+            ("invoke-virtual", ["v0"], "Landroid/media/AudioManager;->isMusicActive()Z"),
+            ("move-result", "v2"),
+            L("yes"),
+            ("return", "v2")]),
+        # how many players are running on the phone, LENTA's own among them; 99 while it rings or somebody talks (1.3.3)
+        Method("sounds", "()I", regs=4, annotations=[JSI], code=[
+            ("iget-object", "v0", "v3", f"{BR}->a:{MA}"),
+            ("const-string", "v1", "audio"),
+            ("invoke-virtual", ["v0", "v1"], f"{ACT}->getSystemService({STR}){OBJ}"),
+            ("move-result-object", "v0"),
+            ("check-cast", "v0", "Landroid/media/AudioManager;"),
+            ("invoke-virtual", ["v0"], "Landroid/media/AudioManager;->getMode()I"),
+            ("move-result", "v1"),
+            ("const/16", "v2", 99),
+            ("if-nez", "v1", "told"),
+            ("invoke-virtual", ["v0"], "Landroid/media/AudioManager;->getActivePlaybackConfigurations()Ljava/util/List;"),
+            ("move-result-object", "v0"),
+            ("invoke-interface", ["v0"], "Ljava/util/List;->size()I"),
+            ("move-result", "v2"),
+            L("told"),
+            ("return", "v2")]),
         Method("version", f"(){STR}", regs=2, annotations=[JSI], code=[
             ("const-string", "v0", VERSION), ("return-object", "v0")]),
     ])
@@ -991,4 +1089,14 @@ def classes() -> list[ClassDef]:
             ("invoke-virtual", ["v0", "v1"], f"{MA}->colors(I)V"),
             ("return-void",)]),
     ])
-    return [main, client, chrome, bridge, ui]
+    tap = ClassDef(TAP, RCV, fields=[Field("a", MA)], methods=[
+        ctor_with_activity(TAP, RCV),
+        Method("onReceive", f"({CTX}{INTENT})V", regs=6, code=[
+            ("iget-object", "v0", "v3", f"{TAP}->a:{MA}"),
+            ("iget-object", "v0", "v0", F_WEB),
+            ("const-string", "v1", "window.lentaPipToggle && window.lentaPipToggle()"),
+            ("const/4", "v2", 0),
+            ("invoke-virtual", ["v0", "v1", "v2"], f"{WV}->evaluateJavascript({STR}{VCB})V"),
+            ("return-void",)]),
+    ])
+    return [main, client, chrome, bridge, ui, tap]

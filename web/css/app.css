@@ -1913,8 +1913,8 @@ html.tv .dock .dk-btn:focus, html.tv .dock .dk-seek:focus { outline: 3px solid v
 body.has-music .save-float { bottom: calc(var(--dock-h) + 18px); }
 @media (max-width: 720px) { .save-float { right: 12px; left: 12px; justify-content: flex-end; bottom: calc(var(--tabbar-h) + 12px); }
   body.has-music .save-float { bottom: calc(var(--tabbar-h) + var(--dock-h) + 12px); } }
-/* touch screens: the big buttons on the picture play/pause and jump; the bar keeps previous, next and stop */
-.player.touch .dock-full [data-dk="back"], .player.touch .dock-full [data-dk="fwd"], .player.touch .dock-full [data-dk="toggle"] { display: none; }
+/* touch screens: the big buttons on the picture jump; the bar keeps previous, play/pause, next and stop (Stop alone looked like the only choice, 2 Jan 2027) */
+.player.touch .dock-full [data-dk="back"], .player.touch .dock-full [data-dk="fwd"] { display: none; }
 /* Android picture-in-picture (Home while a video plays): only the video, filling the small window */
 html.pip .player { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; z-index: 9999 !important;
   border-radius: 0 !important; animation: none !important; }

@@ -2,7 +2,7 @@
  "$schema": "https://json-schema.org/draft/2020-12/schema",
  "title": "LENTA assistant contract",
  "description": "What a program working LENTA for someone (Jarvis) may call, and exactly what comes back. LENTA's tests/test_contract.py calls every endpoint here and validates every answer against it; the program's own tests compare their copy with GET /api/contract. `contract` rises only when something is removed or renamed; added endpoints or optional fields keep it.",
- "lenta": "1.41.0",
+ "lenta": "1.41.3",
  "contract": 1,
  "auth": {
   "header": "Authorization: Bearer lk_…",

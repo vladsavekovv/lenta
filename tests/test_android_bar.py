@@ -201,6 +201,17 @@ with sync_playwright() as pw:
         if y > 8: check(f"{name}, scrolled: what passes under the clock is covered", cover > .95)
     page.close()
 
+    print("\n3b. the app can be downloaded from inside the app (1.41.2; until then only in a browser)")
+    page = signed_in(b, NEW)
+    page.evaluate("location.hash = '#/settings/app'"); page.wait_for_selector('[data-panel="app"] #p-change-server', timeout=10000)
+    link = page.evaluate("(() => { const a = document.querySelector('[data-panel=\"app\"] a[href=\"/download/lenta.apk\"]'); if (!a) return null;"
+                         " a.scrollIntoView({ block: 'center' }); const r = a.getBoundingClientRect(); return [a.hasAttribute('download'), r.width > 100 && r.right <= innerWidth]; })()")
+    check(f"Settings, LENTA app: the download button is there and fits ({link})", link == [True, True])
+    got = page.request.get(BASE + "/download/lenta.apk")
+    check(f"and behind it is an Android app ({got.status})", got.status == 200 and got.body()[:2] == b"PK")
+    if SHOTS: page.screenshot(path=f"{SHOTS}/app-download.png")
+    page.close()
+
     print("\n4. an older app and a browser see no difference")
     for who, script in (("app 1.2.0", APP % ""), ("a browser", None)):
         page = signed_in(b, script)

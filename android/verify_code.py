@@ -17,6 +17,7 @@ SUPER = {
     "Lapp/lenta/Chrome;": "Landroid/webkit/WebChromeClient;",
     "Lapp/lenta/Bridge;": "Ljava/lang/Object;",
     "Lapp/lenta/Ui;": "Ljava/lang/Object;",
+    "Lapp/lenta/Tap;": "Landroid/content/BroadcastReceiver;",
     "Landroid/app/Activity;": "Landroid/view/ContextThemeWrapper;",
     "Landroid/view/ContextThemeWrapper;": "Landroid/content/ContextWrapper;",
     "Landroid/content/ContextWrapper;": "Landroid/content/Context;",

@@ -239,6 +239,60 @@ async def client(tag, query, m47):
         await pg.evaluate("document.querySelector('#pv').pause()")
         await pg.wait_for_timeout(2500)
         seen["device_pause"] = await pg.evaluate(MOVES)
+        # 6b. … but not in the phone's small window: there another app took the sound, and taking it back stops that app (YouTube, 2 Jan)
+        await pg.evaluate("document.documentElement.classList.add('pip')")
+        await pg.evaluate("document.querySelector('#pv').pause()")
+        await pg.wait_for_timeout(2500)
+        seen["pip_other_app"] = await pg.evaluate("document.querySelector('#pv').paused")
+        #     the small window's own button: plays, and pauses for good
+        await pg.evaluate("window.lentaPipToggle && window.lentaPipToggle()")
+        await pg.wait_for_timeout(1500)
+        seen["pip_button"] = [await pg.evaluate(MOVES)]
+        await pg.evaluate("window.lentaPipToggle && window.lentaPipToggle()")
+        await pg.wait_for_timeout(2500)
+        seen["pip_button"].append(await pg.evaluate("document.querySelector('#pv').paused"))
+        # 6c. when the other app is silent the film plays on by itself (Vlad, 2 Jan) — not in the gap between two clips, not after a pause by hand
+        paused = lambda: pg.evaluate("document.querySelector('#pv').paused")
+        await pg.evaluate("window.lentaPipToggle && window.lentaPipToggle()")
+        await pg.wait_for_timeout(1200)
+        await pg.evaluate("window.__other = true; window.LentaApp = Object.assign(window.LentaApp || {}, { otherSound: () => window.__other })")
+        await pg.evaluate("document.querySelector('#pv').pause()")
+        await pg.wait_for_timeout(3000)
+        quiet = [await paused()]                                       # the other app plays: still
+        await pg.evaluate("window.__other = false; setTimeout(() => { window.__other = true; }, 800)")
+        await pg.wait_for_timeout(2500)
+        quiet.append(await paused())                                   # 0.8 s between two clips: still
+        await pg.evaluate("window.__other = false")
+        await pg.wait_for_timeout(3500)
+        quiet.append(await pg.evaluate(MOVES))                         # silent: plays on
+        await pg.evaluate("window.lentaPipToggle && window.lentaPipToggle()")
+        await pg.wait_for_timeout(6500)
+        quiet.append(await paused())                                   # paused by hand: stays, however silent it is
+        seen["pip_goes_on"] = quiet
+        # 6d. after a short clip too: the phone counts LENTA's own sound for 10 s after a pause, and that is not the other app (app 1.3.3)
+        await pg.evaluate("window.lentaPipToggle && window.lentaPipToggle()")
+        await pg.wait_for_timeout(1200)
+        await pg.evaluate("""(() => { const v = document.querySelector('#pv'), t = Date.now(); window.__other = true;
+          const own = () => Date.now() - t < 10000;
+          Object.assign(window.LentaApp, { otherSound: () => window.__other || own(), sounds: () => (window.__other ? 1 : 0) + (own() ? 1 : 0) }); v.pause(); })()""")
+        await pg.wait_for_timeout(3000)
+        short = [await paused()]
+        await pg.evaluate("window.__other = false")
+        await pg.wait_for_timeout(2400)
+        short.append(await pg.evaluate(MOVES))
+        #     … a longer clip: still while it plays past those 10 s; and the small window closed meanwhile: nothing starts later
+        await pg.evaluate("""(() => { const v = document.querySelector('#pv'), t = Date.now(); window.__other = true;
+          const own = () => Date.now() - t < 10000;
+          Object.assign(window.LentaApp, { otherSound: () => window.__other || own(), sounds: () => (window.__other ? 1 : 0) + (own() ? 1 : 0) }); v.pause(); })()""")
+        await pg.wait_for_timeout(13500)
+        short.append(await paused())
+        await pg.evaluate("window.lentaPipClosed(); window.__other = false")
+        await pg.wait_for_timeout(3000)
+        short.append(await paused())
+        seen["pip_short"] = short
+        await pg.evaluate("delete window.LentaApp; document.documentElement.classList.remove('pip')")
+        await send(did, {"action": "play"})
+        await pg.wait_for_timeout(1500)
         # 7. but a pause someone asked for stays: by command …
         await send(did, {"action": "pause"})
         await pg.wait_for_timeout(4000)
@@ -284,6 +338,28 @@ async def client(tag, query, m47):
     return seen
 
 
+async def touch_bar():
+    """9. On a phone the bar under the film has Pause beside Stop (until 1.41.1 it had only Stop), and everything in it fits."""
+    got = {}
+    async with async_playwright() as p:
+        b = await p.chromium.launch(args=["--autoplay-policy=no-user-gesture-required"])
+        for name, w, h in (("upright", 340, 660), ("sideways", 800, 360)):
+            ctx = await b.new_context(viewport={"width": w, "height": h}, has_touch=True, is_mobile=True)
+            await ctx.request.post(BASE + "/api/auth/login", data={"username": "admin", "password": "secret123"})
+            pg = await ctx.new_page()
+            await pg.goto(f"{BASE}/#/play/{ep}")
+            await pg.wait_for_selector(".player.touch .dock-full", timeout=15000)
+            await pg.wait_for_timeout(1500)
+            got[name] = await pg.evaluate("""(() => {
+              const all = [...document.querySelectorAll('.dock-full button')].filter(x => x.offsetWidth).map(x => [x.dataset.dk, x.getBoundingClientRect()]);
+              const at = (n) => all.find(x => x[0] === n)?.[1];
+              return { pause: !!at('toggle'), stop: !!at('stop'), fits: all.every(x => x[1].left >= 0 && x[1].right <= innerWidth),
+                       apart: !!at('toggle') && !!at('stop') && at('toggle').right <= at('stop').left }; })()""")
+            await ctx.close()
+        await b.close()
+    return got
+
+
 async def main():
     out = {}
     for tag, query, m47 in (("desktop", "", False), ("2017 build", "?tv=1&legacy=1", True)):
@@ -323,6 +399,14 @@ if ep:
               pd.get("status") == "failed" and pd.get("reason") == "stalled")
         check(f"{tag}: 6. a pause nobody asked for is answered by playing again ({s.get('device_pause')})",
               s.get("device_pause") == "moving")
+        check(f"{tag}: 6b. in the phone's small window another app keeps the sound it took ({s.get('pip_other_app')})",
+              s.get("pip_other_app") is True)
+        check(f"{tag}: 6b. the small window's button plays, and its pause stays ({s.get('pip_button')})",
+              s.get("pip_button") == ["moving", True])
+        check(f"{tag}: 6c. the other app is silent: the film plays on, but not between two clips, nor after a pause by hand ({s.get('pip_goes_on')})",
+              s.get("pip_goes_on") == [True, True, "moving", True])
+        check(f"{tag}: 6d. after a short clip it plays on as soon, a long one is let be, and a closed window stays still ({s.get('pip_short')})",
+              s.get("pip_short") == [True, "moving", True, True])
         check(f"{tag}: 7. a pause by command stays paused ({s.get('kept_remote')})", s.get("kept_remote") is True)
         check(f"{tag}: 7. a pause by hand stays paused and says `you` ({s.get('kept_hand')})", s.get("kept_hand") == (True, "you"))
         check(f"{tag}: 5. paused by hand in the mini player and opened out: stays paused ({s.get('chosen_pause')})",
@@ -330,6 +414,10 @@ if ep:
         check(f"{tag}: 8. cold start, the engine ignoring play: `open` is done ({(s.get('cold_open') or {}).get('status')})",
               (s.get("cold_open") or {}).get("status") == "done")
         check(f"{tag}: 8. …and LENTA gets it moving by itself ({s.get('cold_after')})", s.get("cold_after") == "moving")
+
+    print("\nthe bar under the film on a phone")
+    for name, s in asyncio.run(touch_bar()).items():
+        check(f"{name}: 9. Pause stands beside Stop, and everything fits ({s})", all(s.values()))
 
 if lid:
     admin.call("DELETE", f"/api/admin/libraries/{lid}")
